@@ -3,12 +3,15 @@ app.pem
 *.pem
 .env*
 *.env*
-!.env.example
-!.env.container.example
-!bifrost/.env.bifrost.example
+!data/secrets/*.env.example
 
 # Persistent runtime data, caches, and session history
-data/
+data/*
+!data/secrets/
+data/secrets/*
+!data/secrets/host.env.example
+!data/secrets/container.env.example
+!data/secrets/bifrost.env.example
 .data/
 bifrost/data/
 

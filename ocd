@@ -21,34 +21,44 @@ SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 # -----------------------------------------------------------------------------
 # 2. Load Configuration (.env file or Environment Variables)
 # -----------------------------------------------------------------------------
-if [ -f "$SCRIPT_DIR/.env" ]; then
+DATA_ROOT="$SCRIPT_DIR/data"
+SECRETS_DIR="$DATA_ROOT/secrets"
+HOST_ENV_FILE="${HOST_ENV_FILE:-$SECRETS_DIR/host.env}"
+
+if [ -f "$HOST_ENV_FILE" ]; then
     set -a
     # shellcheck disable=SC1091
-    source "$SCRIPT_DIR/.env"
+    source "$HOST_ENV_FILE"
     set +a
 fi
 
 GH_APP_ID="${GH_APP_ID:-${gh_app_id:-}}"
 GH_INSTALLATION_ID="${GH_INSTALLATION_ID:-${gh_install_id:-}}"
-GH_APP_SLUG="${GH_APP_SLUG:-${gh_app_slug:-opencode-bot}}"
-IMAGE_NAME="${OPENCODE_IMAGE:-opencode-dev:latest}"
-BOT_KEY_PATH="${GH_APP_KEY_PATH:-$SCRIPT_DIR/app.pem}"
-DATA_ROOT="$SCRIPT_DIR/data"
+GH_APP_SLUG="${GH_APP_SLUG:-${gh_app_slug:-}}"
+IMAGE_NAME="${OPENCODE_IMAGE:-}"
+BOT_KEY_PATH="${GH_APP_KEY_PATH:-}"
+if [ -n "$BOT_KEY_PATH" ] && [[ "$BOT_KEY_PATH" != /* ]]; then
+    BOT_KEY_PATH="$SCRIPT_DIR/${BOT_KEY_PATH#./}"
+fi
 ENTRYPOINT_SCRIPT="$SCRIPT_DIR/docker-entrypoint.sh"
 
 BOT_NAME="${GH_APP_SLUG}[bot]"
 BOT_EMAIL="${GH_APP_ID}+${GH_APP_SLUG}[bot]@users.noreply.github.com"
-CONTAINER_ENV_FILE="${CONTAINER_ENV_FILE:-$SCRIPT_DIR/.env.container}"
+CONTAINER_ENV_FILE="${CONTAINER_ENV_FILE:-$SECRETS_DIR/container.env}"
+BIFROST_PORT="${BIFROST_PORT:-}"
 SANDBOX_MODE=false
+ALLOW_SELF=false
 
-# Resolve optional Bifrost Gateway port (.env, bifrost/.env.bifrost, or default 8321)
-if [ -z "${BIFROST_PORT:-}" ] && [ -f "$SCRIPT_DIR/bifrost/.env.bifrost" ]; then
-    bifrost_port_from_env=$(grep -E '^\s*BIFROST_PORT=' "$SCRIPT_DIR/bifrost/.env.bifrost" | cut -d '=' -f2- | tr -d ' "\x27' || true)
-    if [ -n "$bifrost_port_from_env" ]; then
-        BIFROST_PORT="$bifrost_port_from_env"
-    fi
-fi
-BIFROST_PORT="${BIFROST_PORT:-8321}"
+require_host_vars() {
+    local var
+    for var in "$@"; do
+        if [ -z "${!var:-}" ]; then
+            echo "Error: $var is not set in $HOST_ENV_FILE" >&2
+            echo "See $SECRETS_DIR/host.env.example (copy with: cp data/secrets/host.env.example data/secrets/host.env)" >&2
+            exit 1
+        fi
+    done
+}
 
 # -----------------------------------------------------------------------------
 # 3. Handle Gateway Subcommand & Parse CLI Flags
@@ -56,6 +66,7 @@ BIFROST_PORT="${BIFROST_PORT:-8321}"
 if [ "${1:-}" = "gateway" ]; then
     shift
     action="${1:-status}"
+    require_host_vars BIFROST_PORT
     compose_file="$SCRIPT_DIR/bifrost/docker-compose.yml"
     if [ ! -f "$compose_file" ]; then
         echo "Error: Bifrost compose file not found at '$compose_file'" >&2
@@ -63,6 +74,7 @@ if [ "${1:-}" = "gateway" ]; then
     fi
     case "$action" in
         start|up)
+            mkdir -p "$DATA_ROOT/bifrost" "$SECRETS_DIR"
             echo "Starting Bifrost Gateway on port $BIFROST_PORT..."
             BIFROST_PORT="$BIFROST_PORT" docker compose -f "$compose_file" up -d
             echo "✅ Bifrost Gateway is running at http://localhost:$BIFROST_PORT"
@@ -112,9 +124,10 @@ Usage:
   ocd gateway [start|stop|status|logs|ui]
 
 Options:
-  --rebuild            Rebuild the Docker image with your host UID/GID
+  --rebuild             Rebuild the Docker image with your host UID/GID
   --sandbox, --isolated Run in disposable sandbox mode (no caches or stored state)
-  -h, --help           Show this help message and exit
+  --allow-self          Allow running inside the ocd runner repository itself
+  -h, --help            Show this help message and exit
 
 Gateway Commands (Optional Zero-Secret Sidecar):
   gateway start        Start the Bifrost AI & MCP Gateway daemon
@@ -139,6 +152,7 @@ while [ $# -gt 0 ]; do
             exit 0
             ;;
         --rebuild)
+            require_host_vars OPENCODE_IMAGE
             echo "Rebuilding $IMAGE_NAME..."
             docker build --pull \
                 --build-arg USER_UID="$(id -u)" \
@@ -153,6 +167,10 @@ while [ $# -gt 0 ]; do
         --sandbox|--isolated)
             SANDBOX_MODE=true
             echo "🔒 Running in SANDBOX mode: host caches and stored credentials disabled."
+            shift
+            ;;
+        --allow-self)
+            ALLOW_SELF=true
             shift
             ;;
         --)
@@ -171,7 +189,7 @@ while [ $# -gt 0 ]; do
 done
 
 # -----------------------------------------------------------------------------
-# 4. Resolve Target Workspace Directory
+# 4. Resolve Target Workspace Directory & Enforce Self-Repo Guard
 # -----------------------------------------------------------------------------
 TARGET_DIR="${1:-.}"
 if [ -d "$TARGET_DIR" ]; then
@@ -182,13 +200,28 @@ else
     exit 1
 fi
 
+ws_check="${WORKSPACE_DIR%/}/"
+sc_check="${SCRIPT_DIR%/}/"
+if [ "$ws_check" = "$sc_check" ] || [[ "$ws_check" == "$sc_check"* ]] || [[ "$sc_check" == "$ws_check"* ]]; then
+    if [ "$ALLOW_SELF" = false ]; then
+        echo "Error: Refusing to mount '$WORKSPACE_DIR' because it overlaps the ocd runner repository ('$SCRIPT_DIR')." >&2
+        echo "Mounting the runner repo would expose host secrets ($SECRETS_DIR) and runtime state inside the container." >&2
+        echo "If you intentionally want to run inside the runner repository itself, pass: ocd --allow-self" >&2
+        exit 1
+    else
+        echo "⚠️  WARNING: --allow-self enabled. Runner files under '$SCRIPT_DIR' will be mounted into the container." >&2
+    fi
+fi
+
 # -----------------------------------------------------------------------------
-# 5. Validate GitHub App Configuration & Private Key
+# 5. Validate Host Configuration & GitHub App Private Key
 # -----------------------------------------------------------------------------
-if [ -z "$GH_APP_ID" ] || [ "$GH_APP_ID" = "YOUR_APP_ID" ]; then
+require_host_vars GH_APP_ID GH_APP_SLUG GH_APP_KEY_PATH OPENCODE_IMAGE BIFROST_PORT
+
+if [ "$GH_APP_ID" = "YOUR_APP_ID" ]; then
     echo "Error: GitHub App configuration is missing." >&2
-    echo "Please set GH_APP_ID in $SCRIPT_DIR/.env" >&2
-    echo "See $SCRIPT_DIR/.env.example for guidance." >&2
+    echo "Please set GH_APP_ID in $HOST_ENV_FILE" >&2
+    echo "See $SECRETS_DIR/host.env.example for guidance." >&2
     exit 1
 fi
 
@@ -242,7 +275,7 @@ mint_gh_token() {
 
     if [ -z "$target_inst_id" ] || [ "$target_inst_id" = "YOUR_INSTALLATION_ID" ]; then
         echo "Error: GitHub App installation ID could not be determined." >&2
-        echo "Please set GH_INSTALLATION_ID in $SCRIPT_DIR/.env or ensure your GitHub App is installed on the repository/organization." >&2
+        echo "Please set GH_INSTALLATION_ID in $HOST_ENV_FILE or ensure your GitHub App is installed on the repository/organization." >&2
         return 1
     fi
 
@@ -397,8 +430,8 @@ if [ -f "$CONTAINER_ENV_FILE" ]; then
 fi
 
 # Optional project-specific container env override
-if [ "$WORKSPACE_DIR" != "$SCRIPT_DIR" ] && [ -f "$WORKSPACE_DIR/.env.container" ]; then
-    env_args+=(--env-file "$WORKSPACE_DIR/.env.container")
+if [[ "$ws_check" != "$sc_check"* ]] && [ -f "$WORKSPACE_DIR/container.env" ]; then
+    env_args+=(--env-file "$WORKSPACE_DIR/container.env")
 fi
 
 # Fallback: Forward host environment variables if set in current shell
@@ -410,26 +443,29 @@ for key in ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY \
 done
 
 if [ "$SANDBOX_MODE" = false ]; then
-    # 1. SHARED: Global settings, commands, MCP servers, skills & npm cache
-    mkdir -p "$DATA_ROOT/global"/{config,state,cache/npm}
+    # 1. OPENCODE GLOBAL: Shared settings, commands, MCP servers & skills
+    mkdir -p "$DATA_ROOT/opencode/global"/{config,state}
+    # 2. SHARED CACHE: Global npm cache (regenerable)
+    mkdir -p "$DATA_ROOT/shared-cache/npm"
 
     mounts+=(
-        -v "$DATA_ROOT/global/config":/home/opencode/.config/opencode
-        -v "$DATA_ROOT/global/state":/home/opencode/.local/state/opencode
-        -v "$DATA_ROOT/global/cache/npm":/home/opencode/.npm
+        -v "$DATA_ROOT/opencode/global/config":/home/opencode/.config/opencode
+        -v "$DATA_ROOT/opencode/global/state":/home/opencode/.local/state/opencode
+        -v "$DATA_ROOT/shared-cache/npm":/home/opencode/.npm
     )
 
-    # 2. ISOLATED: Caches and session histories scoped strictly to this repository
+    # 3. ISOLATED PER-PROJECT: Caches and session histories scoped strictly to this repository
     project_name=$(basename "$WORKSPACE_DIR")
     project_hash=$(python3 -c "import hashlib; print(hashlib.md5('''$WORKSPACE_DIR'''.encode()).hexdigest()[:8])" 2>/dev/null || printf '%s' "$WORKSPACE_DIR" | md5sum 2>/dev/null | cut -c1-8 || printf '%s' "$WORKSPACE_DIR" | md5 2>/dev/null | cut -c1-8)
     project_id="${project_name}-${project_hash}"
-    project_data="$DATA_ROOT/projects/$project_id"
+    opencode_project_data="$DATA_ROOT/opencode/projects/$project_id"
+    shared_project_cache="$DATA_ROOT/shared-cache/projects/$project_id"
 
-    mkdir -p "$project_data"/{cache,go,share}
+    mkdir -p "$opencode_project_data/share" "$shared_project_cache"/{cache,go}
     mounts+=(
-        -v "$project_data/cache":/home/opencode/.cache
-        -v "$project_data/go":/home/opencode/go
-        -v "$project_data/share":/home/opencode/.local/share/opencode
+        -v "$shared_project_cache/cache":/home/opencode/.cache
+        -v "$shared_project_cache/go":/home/opencode/go
+        -v "$opencode_project_data/share":/home/opencode/.local/share/opencode
     )
 fi
 
