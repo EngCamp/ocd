@@ -6,10 +6,10 @@ This directory provides an optional, hardened **Zero-Secret Gateway** powered by
 
 ## Why Use Bifrost Mode?
 
-By default, `opencode-docker` isolates your host filesystem (`~/.ssh`, host files). However, any API keys placed in `.env.container` are readable by the agent running inside Docker.
+By default, `opencode-docker` isolates your host filesystem (`~/.ssh`, host files). However, any API keys placed in `data/secrets/container.env` are readable by the agent running inside Docker.
 
 Running with the **Bifrost Gateway** upgrades your sandbox to a **Zero-Secret Sandbox**:
-1. **Master Keys Stay Outside Docker:** Real `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and `BRAVE_API_KEY` live exclusively in `bifrost/.env.bifrost` on the host sidecar.
+1. **Master Keys Stay Outside Docker:** Real `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and `BRAVE_API_KEY` live exclusively in `data/secrets/bifrost.env` on the host sidecar.
 2. **Disposable Virtual Keys:** OpenCode in Docker receives only spend-capped virtual keys or an internal proxy URL (`http://host.docker.internal:8321/v1`).
 3. **Prompt Injection Defense:** Even if an agent is tricked by indirect prompt injection and dumps all environment variables (`printenv`), there are no master secrets to steal.
 4. **Live Observability:** A local web dashboard at `http://localhost:8321` provides real-time token tracking, latency, and tool invocation audits.
@@ -19,9 +19,9 @@ Running with the **Bifrost Gateway** upgrades your sandbox to a **Zero-Secret Sa
 ## Quick Start (3 Steps)
 
 ### Step 1: Configure Master Credentials
-Copy the example environment file and add your provider keys (default port is `8321`):
+Copy the example environment file in `data/secrets/` and add your provider keys (default port is `8321`):
 ```bash
-cp bifrost/.env.bifrost.example bifrost/.env.bifrost
+cp data/secrets/bifrost.env.example data/secrets/bifrost.env
 ```
 
 ### Step 2: Start the Gateway
@@ -35,7 +35,7 @@ Verify it is running:
 * **Web Dashboard:** Open `http://localhost:8321` in your browser (or run `ocd gateway ui`).
 
 ### Step 3: Configure OpenCode to Use Bifrost
-1. In your `.env.container`, comment out raw master keys and point to Bifrost:
+1. In `data/secrets/container.env`, comment out raw master keys and point to Bifrost:
    ```dotenv
    OPENAI_API_BASE="http://host.docker.internal:8321/v1"
    OPENAI_API_KEY="dummy-virtual-key"
