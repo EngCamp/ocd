@@ -5,13 +5,27 @@ app.pem
 *.env*
 !data/secrets/*.env.example
 
-# Persistent runtime data, caches, and session history
+# Persistent runtime data, secrets, caches, and session history
 data/*
 !data/secrets/
 data/secrets/*
 !data/secrets/host.env.example
 !data/secrets/container.env.example
 !data/secrets/bifrost.env.example
+
+!data/opencode/
+data/opencode/*
+!data/opencode/global/
+data/opencode/global/*
+!data/opencode/global/config/
+data/opencode/global/config/*
+!data/opencode/global/config/opencode.json.example
+
+!data/claude/
+data/claude/*
+!data/claude/settings.json.example
+!data/claude/.claude.json.example
+
 .data/
 bifrost/data/
 

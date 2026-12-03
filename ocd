@@ -48,6 +48,14 @@ CONTAINER_ENV_FILE="${CONTAINER_ENV_FILE:-$SECRETS_DIR/container.env}"
 BIFROST_PORT="${BIFROST_PORT:-}"
 SANDBOX_MODE=false
 ALLOW_SELF=false
+DIRECT_MODE=false
+END_OF_OPTIONS=false
+
+SCRIPT_NAME=$(basename "$0")
+case "$SCRIPT_NAME" in
+    ccd) AGENT="claude" ;;
+    *)   AGENT="${DEFAULT_AGENT:-opencode}" ;;
+esac
 
 require_host_vars() {
     local var
@@ -85,8 +93,9 @@ if [ "${1:-}" = "gateway" ]; then
             echo "✅ Bifrost Gateway stopped."
             ;;
         restart)
-            echo "Restarting Bifrost Gateway..."
-            BIFROST_PORT="$BIFROST_PORT" docker compose -f "$compose_file" restart
+            echo "Recreating Bifrost Gateway to reload environment and config..."
+            BIFROST_PORT="$BIFROST_PORT" docker compose -f "$compose_file" up -d --force-recreate
+            echo "✅ Bifrost Gateway restarted at http://localhost:$BIFROST_PORT"
             ;;
         logs)
             BIFROST_PORT="$BIFROST_PORT" docker compose -f "$compose_file" logs -f
@@ -120,12 +129,14 @@ show_help() {
 OpenCode Docker CLI (ocd)
 
 Usage:
-  ocd [options] [workspace_dir] [-- <agent args>]
+  ocd [options] [workspace_dir] [--] [command [args...]]
   ocd gateway [start|stop|status|logs|ui]
 
 Options:
+  -a, --agent <name>    Coding agent to launch: opencode (default) or claude (or symlink ccd)
   --rebuild             Rebuild the Docker image with your host UID/GID
   --sandbox, --isolated Run in disposable sandbox mode (no caches or stored state)
+  --direct              Bypass Bifrost gateway base URLs for this session (use direct API keys/OAuth)
   --allow-self          Allow running inside the ocd runner repository itself
   -h, --help            Show this help message and exit
 
@@ -137,11 +148,15 @@ Gateway Commands (Optional Zero-Secret Sidecar):
   gateway ui           Open the Bifrost Web Dashboard in your browser
 
 Examples:
-  ocd                      # Launch OpenCode in current directory
-  ocd ~/projects/my-repo   # Launch OpenCode in specified directory
-  ocd --sandbox .          # Launch isolated session for inspecting untrusted code
-  ocd gateway start        # Start the optional Bifrost Zero-Secret Gateway
-  ocd --rebuild            # Rebuild container image with updated dependencies
+  ocd                         # Launch OpenCode in current directory
+  ocd -a claude               # Launch Claude Code in current directory
+  ocd ~/projects/my-repo      # Launch OpenCode in specified directory
+  ocd -- git status           # Run git (or bash/gh/python3) inside current directory
+  ocd ~/projects/my-repo bash # Open bash shell inside specified directory
+  ocd --sandbox .             # Launch isolated session (skip agent data & cache mounts)
+  ocd --direct -a claude      # Bypass Bifrost proxy URLs (use direct Anthropic key/OAuth)
+  ocd gateway start           # Start the optional Bifrost Zero-Secret Gateway
+  ocd --rebuild               # Pull latest base image and rebuild container image
 EOF
 }
 
@@ -153,8 +168,8 @@ while [ $# -gt 0 ]; do
             ;;
         --rebuild)
             require_host_vars OPENCODE_IMAGE
-            echo "Rebuilding $IMAGE_NAME..."
-            docker build --pull \
+            echo "Rebuilding $IMAGE_NAME (--pull --no-cache)..."
+            docker build --pull --no-cache \
                 --build-arg USER_UID="$(id -u)" \
                 --build-arg USER_GID="$(id -g)" \
                 -t "$IMAGE_NAME" -f "$SCRIPT_DIR/Dockerfile" "$SCRIPT_DIR"
@@ -163,6 +178,14 @@ while [ $# -gt 0 ]; do
             if [ $# -eq 0 ]; then
                 exit 0
             fi
+            ;;
+        --agent|-a)
+            if [ -z "${2:-}" ] || [ "${2#-}" != "$2" ]; then
+                echo "Error: --agent requires an agent name (opencode or claude)." >&2
+                exit 1
+            fi
+            AGENT="$2"
+            shift 2
             ;;
         --sandbox|--isolated)
             SANDBOX_MODE=true
@@ -173,7 +196,13 @@ while [ $# -gt 0 ]; do
             ALLOW_SELF=true
             shift
             ;;
+        --direct)
+            DIRECT_MODE=true
+            echo "⚡ Running in DIRECT mode: bypassing Bifrost gateway proxy URLs."
+            shift
+            ;;
         --)
+            END_OF_OPTIONS=true
             shift
             break
             ;;
@@ -191,14 +220,38 @@ done
 # -----------------------------------------------------------------------------
 # 4. Resolve Target Workspace Directory & Enforce Self-Repo Guard
 # -----------------------------------------------------------------------------
-TARGET_DIR="${1:-.}"
-if [ -d "$TARGET_DIR" ]; then
-    WORKSPACE_DIR="$(cd "$TARGET_DIR" && pwd -P)"
-    [ $# -gt 0 ] && shift
+if [ "$END_OF_OPTIONS" = true ]; then
+    TARGET_DIR="."
+elif [ $# -gt 0 ]; then
+    if [ "$1" = "--" ]; then
+        TARGET_DIR="."
+        shift
+    elif [ -d "$1" ]; then
+        TARGET_DIR="$1"
+        shift
+        [ "${1:-}" = "--" ] && shift
+    else
+        echo "Error: Directory '$1' does not exist." >&2
+        echo "Tip: Pass '--' before commands/flags to run in current directory (e.g. ocd -- git status)." >&2
+        exit 1
+    fi
 else
-    echo "Error: Directory '$TARGET_DIR' does not exist." >&2
-    exit 1
+    TARGET_DIR="."
 fi
+WORKSPACE_DIR="$(cd "$TARGET_DIR" && pwd -P)"
+
+# If user invoked 'ocd -- claude ...' or 'ocd dir claude ...', match agent storage automatically
+if [ "${1:-}" = "claude" ] || [ "${1:-}" = "opencode" ]; then
+    AGENT="$1"
+fi
+
+case "$AGENT" in
+    opencode|claude) ;;
+    *)
+        echo "Error: Unsupported agent '$AGENT'. Available agents: opencode, claude" >&2
+        exit 1
+        ;;
+esac
 
 ws_check="${WORKSPACE_DIR%/}/"
 sc_check="${SCRIPT_DIR%/}/"
@@ -421,6 +474,7 @@ env_args=(
     -e GIT_COMMITTER_EMAIL="$BOT_EMAIL"
     -e BIFROST_PORT="$BIFROST_PORT"
     -e HOST_WORKSPACE_DIR="$WORKSPACE_DIR"
+    -e OCD_AGENT="$AGENT"
 )
 
 # Container environment file (--env-file)
@@ -435,38 +489,49 @@ if [[ "$ws_check" != "$sc_check"* ]] && [ -f "$WORKSPACE_DIR/container.env" ]; t
 fi
 
 # Fallback: Forward host environment variables if set in current shell
-for key in ANTHROPIC_API_KEY OPENAI_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY \
-           DEEPSEEK_API_KEY GROQ_API_KEY MISTRAL_API_KEY OLLAMA_API_BASE OPENAI_API_BASE; do
+for key in ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN OPENAI_API_KEY GEMINI_API_KEY \
+           OPENROUTER_API_KEY DEEPSEEK_API_KEY GROQ_API_KEY MISTRAL_API_KEY \
+           OLLAMA_API_BASE BIFROST_API_KEY BIFROST_MCP_API_KEY OPENAI_API_BASE OPENAI_BASE_URL ANTHROPIC_BASE_URL; do
+    if [ "$DIRECT_MODE" = true ]; then
+        case "$key" in BIFROST_API_KEY|BIFROST_MCP_API_KEY|OPENAI_API_BASE|OPENAI_BASE_URL|ANTHROPIC_BASE_URL) continue ;; esac
+    fi
     if [ -n "${!key:-}" ]; then
         env_args+=(-e "$key=${!key}")
     fi
 done
 
+if [ "$DIRECT_MODE" = true ]; then
+    env_args+=(-e "OCD_DIRECT=1")
+fi
+
 if [ "$SANDBOX_MODE" = false ]; then
-    # 1. OPENCODE GLOBAL: Shared settings, commands, MCP servers & skills
-    mkdir -p "$DATA_ROOT/opencode/global"/{config,state}
-    # 2. SHARED CACHE: Global npm cache (regenerable)
-    mkdir -p "$DATA_ROOT/shared-cache/npm"
-
-    mounts+=(
-        -v "$DATA_ROOT/opencode/global/config":/home/opencode/.config/opencode
-        -v "$DATA_ROOT/opencode/global/state":/home/opencode/.local/state/opencode
-        -v "$DATA_ROOT/shared-cache/npm":/home/opencode/.npm
-    )
-
-    # 3. ISOLATED PER-PROJECT: Caches and session histories scoped strictly to this repository
+    # 1. SHARED CACHE: Global npm cache & per-project toolchain caches (regenerable)
     project_name=$(basename "$WORKSPACE_DIR")
     project_hash=$(python3 -c "import hashlib; print(hashlib.md5('''$WORKSPACE_DIR'''.encode()).hexdigest()[:8])" 2>/dev/null || printf '%s' "$WORKSPACE_DIR" | md5sum 2>/dev/null | cut -c1-8 || printf '%s' "$WORKSPACE_DIR" | md5 2>/dev/null | cut -c1-8)
     project_id="${project_name}-${project_hash}"
-    opencode_project_data="$DATA_ROOT/opencode/projects/$project_id"
     shared_project_cache="$DATA_ROOT/shared-cache/projects/$project_id"
 
-    mkdir -p "$opencode_project_data/share" "$shared_project_cache"/{cache,go}
+    mkdir -p "$DATA_ROOT/shared-cache/npm" "$shared_project_cache"/{cache,go}
     mounts+=(
-        -v "$shared_project_cache/cache":/home/opencode/.cache
-        -v "$shared_project_cache/go":/home/opencode/go
-        -v "$opencode_project_data/share":/home/opencode/.local/share/opencode
+        -v "$DATA_ROOT/shared-cache/npm":/home/agent/.npm
+        -v "$shared_project_cache/cache":/home/agent/.cache
+        -v "$shared_project_cache/go":/home/agent/go
     )
+
+    # 2. AGENT-SPECIFIC PERSISTENCE: Strictly isolated per agent
+    if [ "$AGENT" = "opencode" ]; then
+        opencode_project_data="$DATA_ROOT/opencode/projects/$project_id"
+        mkdir -p "$DATA_ROOT/opencode/global"/{config,state} "$opencode_project_data/share"
+        mounts+=(
+            -v "$DATA_ROOT/opencode/global/config":/home/agent/.config/opencode
+            -v "$DATA_ROOT/opencode/global/state":/home/agent/.local/state/opencode
+            -v "$opencode_project_data/share":/home/agent/.local/share/opencode
+        )
+    elif [ "$AGENT" = "claude" ]; then
+        mkdir -p "$DATA_ROOT/claude"
+        mounts+=(-v "$DATA_ROOT/claude":/home/agent/.claude)
+        env_args+=(-e CLAUDE_CONFIG_DIR=/home/agent/.claude)
+    fi
 fi
 
 # -----------------------------------------------------------------------------
@@ -483,15 +548,17 @@ fi
 # -----------------------------------------------------------------------------
 # 10. Check Optional Bifrost Gateway Liveness & Launch Container
 # -----------------------------------------------------------------------------
-if grep -qs -E "(OPENAI_API_BASE|ANTHROPIC_BASE_URL).*$BIFROST_PORT" "$CONTAINER_ENV_FILE" 2>/dev/null || \
-   [[ "${OPENAI_API_BASE:-}" == *"$BIFROST_PORT"* ]] || [[ "${ANTHROPIC_BASE_URL:-}" == *"$BIFROST_PORT"* ]]; then
-    if ! curl -s -m 1 "http://127.0.0.1:$BIFROST_PORT" >/dev/null 2>&1 && ! nc -z -w 1 127.0.0.1 "$BIFROST_PORT" 2>/dev/null; then
-        echo "⚠️  Notice: Bifrost Gateway is configured on port $BIFROST_PORT, but does not appear to be running." >&2
-        echo "   You can start it with: ocd gateway start" >&2
+if [ "$DIRECT_MODE" = false ]; then
+    if grep -qs -E "(OPENAI_API_BASE|OPENAI_BASE_URL|ANTHROPIC_BASE_URL).*$BIFROST_PORT" "$CONTAINER_ENV_FILE" 2>/dev/null || \
+       [[ "${OPENAI_API_BASE:-}" == *"$BIFROST_PORT"* ]] || [[ "${OPENAI_BASE_URL:-}" == *"$BIFROST_PORT"* ]] || [[ "${ANTHROPIC_BASE_URL:-}" == *"$BIFROST_PORT"* ]]; then
+        if ! curl -s -m 1 "http://127.0.0.1:$BIFROST_PORT" >/dev/null 2>&1 && ! nc -z -w 1 127.0.0.1 "$BIFROST_PORT" 2>/dev/null; then
+            echo "⚠️  Notice: Bifrost Gateway is configured on port $BIFROST_PORT, but does not appear to be running." >&2
+            echo "   You can start it with: ocd gateway start" >&2
+        fi
     fi
 fi
 
-echo "Launching OpenCode in: $WORKSPACE_DIR (as $BOT_NAME)"
+echo "Launching $AGENT in: $WORKSPACE_DIR (as $BOT_NAME)"
 
 docker_tty_args=()
 if [ -t 0 ] && [ -t 1 ]; then

@@ -1,51 +1,62 @@
-FROM ghcr.io/anomalyco/opencode:latest
+FROM node:24-bookworm-slim
 
-USER root
+ENV DEBIAN_FRONTEND=noninteractive
 
-# Install development toolchains and utilities from stable repositories
-RUN apk add --no-cache \
+# Install base tools, Python, C/C++ toolchain, ripgrep, and GitHub CLI
+RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
-    github-cli \
     openssh-client \
-    go \
-    nodejs \
-    npm \
     python3 \
     python3-dev \
-    py3-pip \
-    uv \
+    python3-pip \
+    python3-venv \
     bash \
     curl \
     jq \
     openssl \
-    build-base \
-    ca-certificates
+    ripgrep \
+    build-essential \
+    ca-certificates \
+    gnupg && \
+    curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg && \
+    chmod go+r /usr/share/keyrings/githubcli-archive-keyring.gpg && \
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list && \
+    apt-get update && apt-get install -y --no-install-recommends gh && \
+    rm -rf /var/lib/apt/lists/*
+
+# Install latest Go and uv/uvx from official multi-arch images
+COPY --from=golang:bookworm /usr/local/go /usr/local/go
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+
+# Install coding agent CLIs symmetrically
+RUN npm install -g opencode-ai @anthropic-ai/claude-code && npm cache clean --force
 
 ARG USER_UID=1000
 ARG USER_GID=1000
 
-# Create non-root opencode user matching build-time UID/GID
-RUN GROUP_NAME=$(getent group ${USER_GID} | cut -d: -f1) && \
-    if [ -z "$GROUP_NAME" ]; then \
-        addgroup -g ${USER_GID} opencode; \
-        GROUP_NAME="opencode"; \
+# Create non-root agent user matching build-time UID/GID
+RUN userdel -r node 2>/dev/null || true && \
+    groupdel node 2>/dev/null || true && \
+    if ! getent group ${USER_GID} >/dev/null; then groupadd -g ${USER_GID} agent; fi && \
+    GROUP_NAME=$(getent group ${USER_GID} | cut -d: -f1) && \
+    if ! getent passwd ${USER_UID} >/dev/null; then \
+        useradd -u ${USER_UID} -g "$GROUP_NAME" -s /bin/bash -m -d /home/agent agent; \
+    else \
+        EXISTING_USER=$(getent passwd ${USER_UID} | cut -d: -f1) && \
+        usermod -l agent -d /home/agent -m "$EXISTING_USER" 2>/dev/null || true; \
     fi && \
-    USER_NAME=$(getent passwd ${USER_UID} | cut -d: -f1) && \
-    if [ -z "$USER_NAME" ]; then \
-        adduser -u ${USER_UID} -G "$GROUP_NAME" -s /bin/bash -D opencode; \
-        USER_NAME="opencode"; \
-    fi && \
-    mkdir -p /home/opencode/.config /home/opencode/.local/state /home/opencode/.local/share /home/opencode/.cache /home/opencode/go /workspace && \
-    chown -R ${USER_UID}:${USER_GID} /home/opencode /workspace
+    mkdir -p /home/agent/.config /home/agent/.claude /home/agent/.local/state /home/agent/.local/share /home/agent/.cache /home/agent/go /workspace && \
+    chown -R ${USER_UID}:${USER_GID} /home/agent /workspace
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
 
-USER opencode
+USER agent
 
-ENV HOME="/home/opencode"
-ENV GOPATH="/home/opencode/go"
-ENV PATH="/home/opencode/go/bin:${PATH}"
+ENV HOME="/home/agent"
+ENV GOPATH="/home/agent/go"
+ENV PATH="/home/agent/go/bin:/usr/local/go/bin:${PATH}"
+ENV DISABLE_AUTOUPDATER=1
 
 WORKDIR /workspace
 
