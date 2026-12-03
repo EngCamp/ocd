@@ -1,0 +1,39 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "bifrost": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Bifrost Gateway",
+      "options": {
+        "baseURL": "http://host.docker.internal:{env:BIFROST_PORT}/v1",
+        "apiKey": "{env:BIFROST_API_KEY}"
+      },
+      "models": {
+        "openai/gpt-5": {
+          "name": "GPT-5 (via Bifrost)"
+        },
+        "anthropic/claude-sonnet-4-5": {
+          "name": "Claude Sonnet (via Bifrost)"
+        }
+      }
+    }
+  },
+  "mcp": {
+    "bifrost": {
+      "type": "remote",
+      "url": "http://host.docker.internal:{env:BIFROST_PORT}/mcp",
+      "enabled": false,
+      "oauth": false,
+      "headers": {
+        "Authorization": "Bearer {env:BIFROST_MCP_API_KEY}"
+      }
+    },
+    "fetch": {
+      "command": [
+        "uvx",
+        "mcp-server-fetch"
+      ],
+      "enabled": false
+    }
+  }
+}

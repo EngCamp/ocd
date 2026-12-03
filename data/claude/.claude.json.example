@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "bifrost": {
+      "type": "http",
+      "url": "http://host.docker.internal:${BIFROST_PORT}/mcp",
+      "headers": {
+        "Authorization": "Bearer ${BIFROST_MCP_API_KEY}"
+      }
+    }
+  }
+}

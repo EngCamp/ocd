@@ -1,6 +1,22 @@
 #!/usr/bin/env bash
 set -e
 
+# In --direct mode, strip gateway proxy URLs and virtual keys; otherwise propagate BIFROST_API_KEY
+if [ "${OCD_DIRECT:-0}" = "1" ]; then
+    unset OPENAI_API_BASE OPENAI_BASE_URL ANTHROPIC_BASE_URL BIFROST_API_KEY BIFROST_MCP_API_KEY
+    case "${OPENAI_API_KEY:-}" in sk-bf-*|bf_*|dummy*) unset OPENAI_API_KEY ;; esac
+    case "${ANTHROPIC_API_KEY:-}" in sk-bf-*|bf_*|dummy*) unset ANTHROPIC_API_KEY ;; esac
+    case "${ANTHROPIC_AUTH_TOKEN:-}" in sk-bf-*|bf_*|dummy*) unset ANTHROPIC_AUTH_TOKEN ;; esac
+elif [ -n "${BIFROST_API_KEY:-}" ]; then
+    export BIFROST_MCP_API_KEY="${BIFROST_MCP_API_KEY:-$BIFROST_API_KEY}"
+    if [ -n "${OPENAI_API_BASE:-}" ] || [ -n "${OPENAI_BASE_URL:-}" ]; then
+        export OPENAI_API_KEY="${OPENAI_API_KEY:-$BIFROST_API_KEY}"
+    fi
+    if [ -n "${ANTHROPIC_BASE_URL:-}" ]; then
+        export ANTHROPIC_AUTH_TOKEN="${ANTHROPIC_AUTH_TOKEN:-$BIFROST_API_KEY}"
+    fi
+fi
+
 TOKEN_FILE="/run/secrets/github_token"
 
 get_current_token() {
@@ -28,7 +44,7 @@ apply_token() {
     cat << YAML > "${HOME}/.config/gh/hosts.yml"
 github.com:
     oauth_token: ${token}
-    user: ${GIT_AUTHOR_NAME:-opencode-bot}
+    user: ${GIT_AUTHOR_NAME:-agent-bot}
     git_protocol: https
 YAML
 }
@@ -65,16 +81,17 @@ if [ -f "$TOKEN_FILE" ]; then
 fi
 
 # 4. Hand over execution:
-# - If no arguments or flags (-*, --*), launch opencode
-# - If 'opencode' command explicitly specified, execute directly
-# - If command exists in PATH (e.g. bash, sh, git, gh, python3), execute directly
-# - Otherwise, pass arguments through to opencode
+# - If no arguments or flags (-*, --*), launch selected agent (default: opencode)
+# - If explicit agent or command in PATH (e.g. claude, bash, git, gh), execute directly
+# - Otherwise, pass arguments through to selected agent
+DEFAULT_AGENT="${OCD_AGENT:-opencode}"
+
 if [ $# -eq 0 ] || [ "${1#-}" != "$1" ]; then
-    exec opencode "$@"
-elif [ "$1" = "opencode" ]; then
+    exec "$DEFAULT_AGENT" "$@"
+elif [ "$1" = "opencode" ] || [ "$1" = "claude" ]; then
     exec "$@"
 elif command -v "$1" >/dev/null 2>&1; then
     exec "$@"
 else
-    exec opencode "$@"
+    exec "$DEFAULT_AGENT" "$@"
 fi

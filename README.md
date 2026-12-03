@@ -1,48 +1,88 @@
 # OpenCode in Docker (`ocd`)
 
-Run autonomous AI coding agents in a production-hardened, non-root Docker container with automated GitHub App bot authentication, transparent SSH-to-HTTPS credential rewriting, and tiered project isolation.
+Run coding AI agents securely without exposing your entire filesystem and secrets to the agent:
+* `ocd` uses a non-root Docker container with short-lived, host-minted GitHub App authentication tokens.
+* For best security, use built-in Bifrost LLM/MCP proxying to avoid exposing secret keys to the agent.
+* Back up and migrate to different devices by simply copying the `data/` folder.
 
-Works seamlessly on **macOS (Apple Silicon & Intel)** and **Linux (x86_64 & ARM64)**.
+**Available CLI Agents:**
+* **OpenCode (`opencode`)** — Default (`ocd`)
+* **Claude Code (`claude`)** — Supported (`ocd -a claude` or `ccd` symlink)
+* **OpenAI Codex CLI (`codex`)** — Planned *(see [Future Enhancements](#future-enhancements))*
+
+Works on **macOS (Apple Silicon & Intel)** and **Linux (x86_64 & ARM64)**.
 
 ---
 
-## Why Run OpenCode in Docker?
+## Security & Isolation Architecture
 
-Running an autonomous coding agent directly on your host machine gives untrusted model-generated code access to your personal SSH keys (`~/.ssh`), cloud tokens (`~/.aws`, `~/.kube`), browser cookies, and your entire home directory.
-
-**OpenCode Docker (`ocd`)** enforces strict defense-in-depth isolation:
+Running an autonomous coding agent directly on your host exposes `~/.ssh`, cloud tokens (`~/.aws`, `~/.kube`), and your entire home directory. `ocd` isolates each session with layered boundaries:
 
 | Security Layer | Implementation | What It Prevents |
 | :--- | :--- | :--- |
-| **Filesystem Isolation** | Mounts only the target workspace directory (`$absolute_path:/workspace`) rather than `~`. | Prevents the agent from reading or modifying sibling repositories, host dotfiles, or system files. |
-| **Zero Personal Credentials** | Replaces personal SSH keys and personal access tokens (PATs) with a dedicated **GitHub App**. | Scopes bot access strictly to authorized repositories. Commits and PRs are clearly audited under `your-app[bot]`. |
-| **Ephemeral Tokens** | Mints 1-hour GitHub installation tokens via host RS256 JWTs; auto-refreshed every 45 minutes. | Eliminates long-lived static tokens. If a token is leaked in logs, it expires automatically within an hour. |
-| **Zero Private Key Exposure** | Keeps `github-app.pem` strictly on the host (`data/secrets/github-app.pem`). Mounts only an ephemeral token to `/run/secrets/github_token:ro`. | Prevents the master GitHub App private key from being exfiltrated by prompt injection or malicious dependencies. |
-| **Self-Repo Execution Guard** | Blocks `ocd` from running inside or above its own runner repository (`~/opencode-docker`) unless `--allow-self` is explicitly passed. | Prevents accidental mounting of `data/secrets/` and host runner state into the agent container. |
-| **Native Non-Root Execution** | Container runs natively as non-root user `opencode` (matching host UID/GID at build time). | Eliminates container breakout blast radius and guarantees host user file ownership without slow startup `chown` crawling. |
-| **Runtime Hardening** | `--security-opt=no-new-privileges:true` and `--pids-limit 1024`. | Blocks SUID privilege escalation and protects the host system against fork-bombs and resource exhaustion. |
-| **Zombie Process Reaping** | Docker `--init` (`tini`) process supervisor. | Ensures compiler, linter, and runtime sub-processes (`npm`, `python`, `go`) are cleanly reaped on exit. |
+| **Filesystem Isolation** | Mounts only your target workspace directory rather than `~`. | Blocks the agent from reading sibling repos, host dotfiles, or system credentials. |
+| **GitHub App Identity** | Authenticates `git` and `gh` as a scoped GitHub App bot (`your-app[bot]`) instead of `~/.ssh` or PATs. | Prevents "Shadow AI" commits and limits repo access strictly to selected repositories. |
+| **Zero Private Key Exposure** | Keeps `github-app.pem` strictly on the host (`data/secrets/`). Mounts only a 1-hour installation token at `/run/secrets/github_token:ro` (auto-refreshed every 40 min). | Prevents the master GitHub App private key from being exfiltrated via prompt injection or dependencies. |
+| **Self-Repo Execution Guard** | Blocks `ocd` from running inside or overlapping the `opencode-docker` runner repo unless `--allow-self` is passed. | Prevents accidental mounting of `data/secrets/` and host runner state into the agent container. |
+| **Zero-Secret LLM & MCP Mode** | Optional host-side **[Bifrost Gateway](#bifrost-zero-secret-gateway-llms--mcps)** holds master LLM/MCP keys outside Docker; the container only receives a virtual key. | Keeps real `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and tool secrets out of container memory and `printenv`. |
+| **Native Non-Root Execution** | Container runs natively as non-root `agent` matching your host UID/GID at build time. | Reduces breakout blast radius and keeps host file ownership clean without slow `chown -R` crawls. |
+| **Ephemeral Containers (`--rm`)** | Every invocation launches a fresh container (`docker run --rm`) that auto-deletes on exit, while keeping the built Docker image cached (~0.4s startup). | Eliminates leftover container state between runs; use `--sandbox` to also disable persistent `data/` mounts. |
+| **Runtime Hardening** | `--security-opt=no-new-privileges:true`, `--pids-limit 1024`, and `--init` (`tini`). | Blocks SUID escalation, fork-bombs, and zombie compiler/test processes. |
 
 ---
 
-## ⚡ 2-Minute Quickstart
+## Quickstart
+Follow these steps in order:
 
 ### 1. Clone the Repository
+Clone into your home directory (recommended). If cloning elsewhere, update `~/opencode-docker` in the steps below accordingly:
+
 ```bash
 git clone https://github.com/EngCamp/opencode-docker.git ~/opencode-docker
 cd ~/opencode-docker
 ```
 
-### 2. Configure Credentials
+### 2. Add the `ocd` Alias to Your Shell
+Make `ocd` executable and add the alias now so `ocd` commands in the next steps work anywhere:
 
-We enforce strict defense-in-depth isolation by consolidating all secrets and templates under `data/secrets/` on the host:
+```bash
+chmod +x ~/opencode-docker/ocd
 
-1. **Configure Host Runner (`data/secrets/host.env`):**
-   Copy the host configuration template and fill in your GitHub App details:
+# macOS (zsh):
+echo 'alias ocd="$HOME/opencode-docker/ocd"' >> ~/.zshrc && source ~/.zshrc
+
+# Linux (bash):
+echo 'alias ocd="$HOME/opencode-docker/ocd"' >> ~/.bashrc && source ~/.bashrc
+```
+*(Alternatively, symlink `ocd` into `~/.local/bin` or `/usr/local/bin`. Symlinking as `ccd` automatically defaults to Claude Code: `ln -s ~/opencode-docker/ocd ~/.local/bin/ccd`.)*
+
+### 3. Configure Secrets (`data/secrets/`)
+
+All secrets are kept under `data/secrets/` on the host and are never mounted into the container.
+
+1. **Create a GitHub App & Save the Private Key (`data/secrets/github-app.pem`):**
+   * Open [New GitHub App](https://github.com/settings/apps/new) (or in your Org: **Settings &rarr; Developer settings &rarr; GitHub Apps &rarr; New GitHub App**).
+   * Enter a **GitHub App name** (e.g., `my-opencode-bot`) and any **Homepage URL** (e.g., `https://opencode.ai`).
+   * **Uncheck** **Webhook &rarr; Active** *(required, otherwise GitHub asks for a webhook URL)*.
+   * Under **Repository permissions**, grant:
+     * **Contents:** `Read and write` *(push branches/commits)*
+     * **Pull requests:** `Read and write` *(open/comment on PRs)*
+   * Click **Create GitHub App**. On the App's **General** page:
+     * Copy your **App ID** and **App Slug** *(the URL name after `github.com/apps/`)*.
+     * Scroll down and click **Generate a private key** to download the `.pem` file, then move and lock it:
+       ```bash
+       mv ~/Downloads/your-app.private-key.pem ~/opencode-docker/data/secrets/github-app.pem
+       chmod 600 ~/opencode-docker/data/secrets/github-app.pem
+       ```
+   * Click **Install App** in the left sidebar, install it onto only the repositories you want the agent to access, and copy the **Installation ID** from the browser URL (`.../installations/<id>`).
+   *(See [GitHub App Setup & Multi-Org Behavior](#github-app-setup--multi-org-behavior) for using one App across multiple organizations.)*
+
+2. **Configure Host Runner (`data/secrets/host.env`):**
+   [Mandatory] Copy `host.env` and paste the **App ID**, **Installation ID**, and **App Slug** you just copied:
    ```bash
    cp data/secrets/host.env.example data/secrets/host.env
    ```
-   *(These secrets are used strictly by the host `ocd` runner to mint short-lived tokens and are **never** mounted or exposed to the Docker container. Note: `GH_INSTALLATION_ID` acts as your default fallback—when running inside any GitHub repository, `ocd` automatically detects the installation ID for that organization).*
+   *(These secrets are used strictly by the host `ocd` runner to mint short-lived tokens and are **never** mounted or exposed to the Agent Docker container. Note: `GH_INSTALLATION_ID` is unique per GitHub Org and acts as your default fallback—when running inside any GitHub repository, `ocd` automatically detects the installation ID for that organization).*
    ```dotenv
    GH_APP_ID="123456"
    GH_INSTALLATION_ID="87654321"
@@ -52,210 +92,372 @@ We enforce strict defense-in-depth isolation by consolidating all secrets and te
    BIFROST_PORT="8321"
    ```
 
-2. **Configure Container Agent (`data/secrets/container.env`):**
-   Copy the container environment template and set the API keys your OpenCode agent will use:
-   ```bash
-   cp data/secrets/container.env.example data/secrets/container.env
-   ```
-   *(Variables in this file are passed directly to the container via `docker run --env-file data/secrets/container.env`).*
-   ```dotenv
-   ANTHROPIC_API_KEY="sk-ant-..."
-   OPENAI_API_KEY="sk-..."
-   GEMINI_API_KEY="AIzaSy..."
-   ```
+3. **Configure Container Agent (`data/secrets/container.env`):**
+   Copy the template (`cp data/secrets/container.env.example data/secrets/container.env`) and choose **Option A** or **Option B** in [container.env.example](data/secrets/container.env.example):
 
-   > [!TIP]
-   > **Want Zero-Secret Isolation?**
-   > `data/secrets/container.env` protects your host machine from the agent, but the agent inside Docker can inspect its own environment. For zero-trust isolation where master keys are completely hidden from the agent, see the optional **[Bifrost Gateway Guide](bifrost/README.md)**.
+   * **Option A — Hardened Bifrost Gateway Mode (Most Secure, Zero-Secret Sandbox, Recommended):**
+     1. Generate a one-time Bifrost setup token and save it in `data/secrets/bifrost.env` *(required on first launch to create your Bifrost admin login; optionally add master LLM/MCP keys here or configure them in the UI)*:
+        ```bash
+        cp data/secrets/bifrost.env.example data/secrets/bifrost.env
+        openssl rand -hex 24   # Paste into BIFROST_SETUP_TOKEN in data/secrets/bifrost.env
+        ```
+     2. Start the gateway sidecar and open its UI, paste your `BIFROST_SETUP_TOKEN` to create your admin account, then add upstream LLM providers, MCP servers, budgets, and generate a **Virtual Key** (`sk-bf-...`):
+        ```bash
+        ocd gateway start
+        ocd gateway ui
+        ```
+     3. Paste that Virtual Key into `data/secrets/container.env` (see [container.env.example](data/secrets/container.env.example#L16-L23)):
+        ```dotenv
+        BIFROST_API_KEY="sk-bf-your-virtual-key"
+        # BIFROST_MCP_API_KEY="sk-bf-your-mcp-virtual-key"  # Optional: separate key for /mcp (defaults to BIFROST_API_KEY)
+        OPENAI_API_BASE="http://host.docker.internal:8321/v1"
+        ANTHROPIC_BASE_URL="http://host.docker.internal:8321/anthropic"
+        ```
+     4. Point OpenCode ([opencode.json.example](data/opencode/global/config/opencode.json.example)) or Claude Code ([.claude.json.example](data/claude/.claude.json.example)) to Bifrost — see **[Bifrost Zero-Secret Gateway (LLMs & MCPs)](#bifrost-zero-secret-gateway-llms--mcps)** for the full walkthrough.
 
-3. **Secure Your Private Key (`data/secrets/github-app.pem`):**
-   Move your downloaded GitHub App private key into `data/secrets/` and restrict permissions to owner-only:
-   ```bash
-   mv ~/Downloads/your-app.private-key.pem ~/opencode-docker/data/secrets/github-app.pem
-   chmod 600 ~/opencode-docker/data/secrets/github-app.pem
-   ```
+     *(Tip: Pass `ocd --direct` anytime to temporarily bypass Option A proxy URLs—for example, when logging into Claude Code via a Claude Pro/Max subscription).*
 
-*(Need to create a GitHub App? See the [GitHub App Creation Guide](https://docs.github.com/en/apps/creating-github-apps/about-creating-github-apps)).*
+   * **Option B — Native Direct Credentials or Subscription Login:**
+     * **Direct API Keys:** Uncomment `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc. in `data/secrets/container.env` *(passed via `--env-file`; note the agent can inspect container env vars)*.
+     * **Claude Pro/Max OAuth Login:** Run `ocd --direct -a claude` (or `ccd --direct`). Claude prints a headless sign-in URL; open it in your browser and paste the auth code back into the terminal. Your session saves to `data/claude/`.
 
-### 3. Add the `ocd` Alias to Your Shell
-Make `ocd` executable and add the alias to your shell profile:
-
+### 4. Launch Your Agent
 ```bash
-chmod +x ~/opencode-docker/ocd
+# If using Bifrost Gateway (Option A), make sure the sidecar is running:
+ocd gateway start
 
-# On macOS (zsh):
-echo 'alias ocd="$HOME/opencode-docker/ocd"' >> ~/.zshrc
-source ~/.zshrc
-
-# On Linux (bash):
-echo 'alias ocd="$HOME/opencode-docker/ocd"' >> ~/.bashrc
-source ~/.bashrc
-```
-
-*(Alternatively, you can symlink `ocd` into `~/.local/bin` or `/usr/local/bin` if preferred).*
-
-### 4. Launch OpenCode
-```bash
-# Launch in the current repository:
+# Launch OpenCode (default) or Claude Code:
 ocd
+ocd -a claude
 
 # Or launch in a specific repository:
 ocd ~/projects/my-repo
+ocd -a claude ~/projects/my-repo
 ```
-*On first run, `ocd` automatically builds the Docker image tailored to your host UID/GID.*
+*On first run, `ocd` builds and caches the `opencode-dev:latest` Docker image. Every run creates a fresh container (`docker run --rm`) that is **auto-deleted on exit**, while your cached image and `data/` remain intact.*
 
 ---
 
-## Daily Usage Cheat Sheet
+## Daily Usage & CLI Reference
 
 | Command | Description |
 | :--- | :--- |
 | `ocd` | Launch OpenCode in current directory |
-| `ocd ~/projects/my-app` | Launch OpenCode in a specific project directory |
-| `ocd --sandbox .` | Launch in disposable sandbox mode (zero host persistence) |
-| `ocd --allow-self` | Explicitly allow running inside the `ocd` runner repo itself (blocked by default) |
-| `ocd --rebuild` | Rebuild the container image with your host UID/GID |
-| `ocd -- <command>` | Run arbitrary commands or pass flags directly to container tools (e.g. `ocd -- git status`, `ocd -- gh pr list`) |
+| `ocd -a claude` *(or `ccd`)* | Launch Claude Code in current directory (isolated to `data/claude/`) |
+| `ocd ~/projects/my-app` | Launch default agent in a specific project directory |
+| `ocd --sandbox .` | Disposable sandbox session: auto-deletes container on exit (like all runs) **and** skips `data/opencode/`, `data/claude/` & `data/shared-cache/` mounts so nothing persists to `data/`. *(Does not delete the cached Docker image).* |
+| `ocd --direct` | Bypass Bifrost gateway proxy URLs and virtual keys for this session (use direct API keys or Claude OAuth) |
+| `ocd --allow-self` | Explicitly allow running inside or overlapping the `ocd` runner repo itself (blocked by default) |
+| `ocd --rebuild` | Pull latest base image and rebuild `opencode-dev:latest` (how you update CLI tools & add packages) |
+| `ocd -- <command>` | Run another CLI/command in the current directory (e.g. `ocd -- bash`, `ocd -- git status`, `ocd -- gh pr list`) |
+| `ocd <dir> <command>` | Run another CLI/command in a specific directory (e.g. `ocd ~/projects/my-app bash`, `ocd ~/projects/my-app -- --version`) |
+| `ocd gateway start \| stop \| status \| logs \| ui` | Manage the Bifrost Gateway daemon and open its dashboard (`http://localhost:8321`) |
 | `ocd --help` | Display CLI options and usage |
 
----
+### Available CLIs & Running Commands Other Than OpenCode
 
-## Storage & Project Isolation
+Because the container runs with pre-authenticated `git` and `gh`, you can use it as an isolated toolbox for any pre-installed CLI:
 
-All runtime data and credentials are consolidated inside `~/opencode-docker/data/` (automatically git-ignored) for simple single-folder backup:
+* **AI Coding Agents:** `opencode` (default), `claude` (`-a claude` / `ccd`)
+* **Git & GitHub:** `git`, `gh`, `ssh`
+* **Languages & Package Managers:** `node`, `npm`, `npx`, `python3`, `pip`, `uv`, `uvx`, `go`
+* **Build & Shell Utilities:** `bash`, `sh`, `rg` (`ripgrep`), `curl`, `jq`, `openssl`, `gcc`/`g++`/`make`
 
+```bash
+# Open an interactive shell inside the sandboxed container
+ocd -- bash
+
+# Run Claude Code with extra agent flags inside a sandboxed container
+ocd -a claude -- --dangerously-skip-permissions
+
+# Run pre-authenticated Git or GitHub CLI commands
+ocd -- git status
+ocd -- gh pr list
 ```
-~/opencode-docker/data/
-├── secrets/                        <-- Host & container credentials (NEVER mounted as a folder)
-│   ├── host.env                    <-- Host GitHub App IDs & runner settings
-│   ├── github-app.pem              <-- Host GitHub App RSA private key
-│   ├── container.env               <-- Container env (LLM keys or Bifrost proxy settings)
-│   └── bifrost.env                 <-- Master upstream keys for Bifrost Gateway sidecar
-├── opencode/                       <-- OpenCode-specific data
-│   ├── global/
-│   │   ├── config/                 <-- opencode.json, custom commands, MCP servers, skills
-│   │   └── state/                  <-- model.json, session state, prompt history
-│   └── projects/
-│       └── <repo-name>-<hash>/
-│           └── share/              <-- Scoped SQLite conversation histories
-├── bifrost/                        <-- Persistent Bifrost Gateway state (virtual keys, budgets, logs)
-└── shared-cache/                   <-- Regenerable tool caches (safe to skip in backups)
-    ├── npm/                        <-- Global npm cache for npx MCP tools & plugins
-    └── projects/
-        └── <repo-name>-<hash>/
-            ├── cache/              <-- Isolated pip, uv caches (prevents cross-repo cache poisoning)
-            └── go/                 <-- Isolated Go module caches and binaries
-```
-
-* **Sandbox Mode (`--sandbox`):** Disables all project persistent mounts, running an ephemeral session that leaves zero trace on your machine when exited.
 
 ---
 
-## Configuring MCP Servers, Skills & Commands
+## Bifrost Zero-Secret Gateway (LLMs & MCPs)
 
-OpenCode natively supports **Model Context Protocol (MCP)** tools, modular **Skills**, and custom **Slash Commands**. The container maps your local directories so you can configure them globally or per repository.
+Powered by [Bifrost OSS](https://github.com/maximhq/bifrost), the gateway runs as a separate host-side Docker Compose service (`ocd-bifrost-gateway` on port `8321`, defined in [bifrost/docker-compose.yml](bifrost/docker-compose.yml)). Master API keys live strictly on the host sidecar (`data/secrets/bifrost.env` or `data/bifrost/`), while the agent container receives only proxy endpoints and a spend-capped **Virtual Key** (`sk-bf-...`).
 
-*(Optional reference templates are provided in `config.example/` if you want to inspect or copy starter configurations; none are enabled by default).*
+### 1. Start & Configure Upstream Keys in Bifrost
+1. Copy [data/secrets/bifrost.env.example](data/secrets/bifrost.env.example) to `data/secrets/bifrost.env`, generate a setup token (`openssl rand -hex 24`), and set `BIFROST_SETUP_TOKEN` *(and optionally any upstream master LLM/MCP keys)*:
+   ```bash
+   cp data/secrets/bifrost.env.example data/secrets/bifrost.env
+   openssl rand -hex 24   # Save into BIFROST_SETUP_TOKEN inside data/secrets/bifrost.env
+   ```
+2. Start the gateway and open the dashboard:
+   ```bash
+   ocd gateway start
+   ocd gateway ui     # Opens http://localhost:8321
+   ```
+   On first run, paste your `BIFROST_SETUP_TOKEN` into the **"Finish setting up Bifrost"** prompt to create your admin account. *(If you edit `data/secrets/bifrost.env` while the gateway is already running, run `ocd gateway restart` so Docker recreates the container with the new env).*
+3. Add upstream LLM provider keys either via `data/secrets/bifrost.env` or directly in the Bifrost Web UI.
+4. In the Bifrost UI, create a **Virtual Key** (e.g. `sk-bf-...`) with your desired budget/rate limits.
 
-### 1. Model Context Protocol (MCP) Servers
-Configure MCP servers using the `"mcp"` key in your OpenCode configuration:
-* **Global Tools (Available across all projects):** Create `~/opencode-docker/data/opencode/global/config/opencode.json`
-* **Repository Tools (Scoped to this repository only):** Create `<repo>/opencode.json`
-
-Example configuration:
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
-  "mcp": {
-    "fetch": {
-      "command": ["uvx", "mcp-server-fetch"],
-      "enabled": true
-    },
-    "filesystem": {
-      "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/workspace"],
-      "enabled": true
-    }
-  }
-}
-```
-
-* **Tool Credentials (Native Mode):** Define any required API keys (e.g. `BRAVE_API_KEY`, `DATABASE_URL`) in `data/secrets/container.env`. They are passed to the container via Docker's native `--env-file`.
-* **Zero-Secret Mode (Bifrost Gateway):** If you prefer not to expose raw tool keys or LLM master keys inside the container, use the integrated **[Bifrost Gateway](bifrost/README.md)**. The agent connects to tools over SSE without having credentials on disk:
+### 2. Route OpenCode & Claude Code LLMs Through Bifrost
+* Store your Virtual Key once in `data/secrets/container.env` (`BIFROST_API_KEY="sk-bf-..."`) alongside `OPENAI_API_BASE` and `ANTHROPIC_BASE_URL` (the entrypoint automatically forwards `BIFROST_API_KEY` into `OPENAI_API_KEY` / `ANTHROPIC_AUTH_TOKEN` when those base URLs are set, unless `--direct` is active).
+* **OpenCode:** To expose custom or multi-provider models from Bifrost in OpenCode's `/models` picker, copy [data/opencode/global/config/opencode.json.example](data/opencode/global/config/opencode.json.example) to `data/opencode/global/config/opencode.json`:
   ```json
   {
-    "mcp": {
+    "$schema": "https://opencode.ai/config.json",
+    "provider": {
       "bifrost": {
-        "type": "remote",
-        "url": "http://host.docker.internal:{env:BIFROST_PORT}/mcp/sse",
-        "enabled": true
+        "npm": "@ai-sdk/openai-compatible",
+        "name": "Bifrost Gateway",
+        "options": {
+          "baseURL": "http://host.docker.internal:{env:BIFROST_PORT}/v1",
+          "apiKey": "{env:BIFROST_API_KEY}"
+        },
+        "models": {
+          "openai/gpt-5": { "name": "GPT-5 (via Bifrost)" },
+          "anthropic/claude-sonnet-4-5": { "name": "Claude Sonnet (via Bifrost)" }
+        }
       }
     }
   }
   ```
-  *(See template in `config.example/opencode.json` and run `ocd gateway start`).*
-* **npm Cache:** Package downloads for `npx` MCP servers are cached in `data/shared-cache/npm` to avoid re-downloading on each run.
+* **Claude Code:** Run `ocd -a claude` — traffic routes through `ANTHROPIC_BASE_URL` using `BIFROST_API_KEY` (via `ANTHROPIC_AUTH_TOKEN`) without storing any Anthropic master keys in Docker.
 
-### 2. Skills
-Skills are modular markdown instructions (`SKILL.md`) that OpenCode loads dynamically when relevant to user prompts:
-* **Global Skills:** Place in `~/opencode-docker/data/opencode/global/config/skills/<skill-name>/SKILL.md`
-* **Project Skills:** Place in `<repo>/.opencode/skills/<skill-name>/SKILL.md`
+### 3. Route MCP Servers Through Bifrost
+Instead of giving the container `BRAVE_API_KEY`, `DATABASE_URL`, or running `npx`/`uvx` MCP servers inside the agent sandbox, let Bifrost host the MCP servers and expose them over HTTP:
+1. Configure upstream MCP clients in the Bifrost UI **or** in [bifrost/config.json](bifrost/config.json) *(which pre-defines `fetch` and `brave-search` referencing `BRAVE_API_KEY` from `data/secrets/bifrost.env`)*.
+2. Connect your agent to Bifrost's `/mcp` endpoint *(optionally set `BIFROST_MCP_API_KEY` in `container.env` for a separate MCP Virtual Key; otherwise it defaults to `BIFROST_API_KEY`)*:
+   * **OpenCode** (`data/opencode/global/config/opencode.json`, see [opencode.json.example](data/opencode/global/config/opencode.json.example)):
+     ```json
+     {
+       "mcp": {
+         "bifrost": {
+           "type": "remote",
+           "url": "http://host.docker.internal:{env:BIFROST_PORT}/mcp",
+           "enabled": true,
+           "oauth": false,
+           "headers": { "Authorization": "Bearer {env:BIFROST_MCP_API_KEY}" }
+         }
+       }
+     }
+     ```
+   * **Claude Code** (copy [data/claude/.claude.json.example](data/claude/.claude.json.example) to `data/claude/.claude.json`, or run `claude mcp add --scope user --transport http bifrost http://host.docker.internal:8321/mcp --header "Authorization: Bearer $BIFROST_MCP_API_KEY"` inside `ocd -a claude`).
 
-### 3. Custom Commands (Slash Commands)
-Custom slash commands allow you to create reusable prompts in the OpenCode TUI:
-* **Global Commands:** Place markdown files in `~/opencode-docker/data/opencode/global/config/commands/<command-name>.md`
-* **Project Commands:** Place markdown files in `<repo>/.opencode/commands/<command-name>.md`
-
----
-
-## Pre-Installed Toolchains
-
-The container image includes comprehensive developer toolchains installed from official stable Alpine repositories:
-
-* **Languages & Package Managers:** Node.js, `npm`, Python 3, `pip`, `uv`, Go
-* **Version Control & Collaboration:** Git, GitHub CLI (`gh`), OpenSSH client
-* **Build Essentials & Utilities:** `build-base` (gcc/g++, make), `curl`, `jq`, `openssl`, `ca-certificates`
-
-To add additional system packages (e.g. `ffmpeg`, `ripgrep`), add them to `Dockerfile` and run `ocd --rebuild`.
-
----
-
-## Device Migration
-
-To move your entire OpenCode setup to a new machine:
-1. Clone this repository to `~/opencode-docker`.
-2. Copy your single `~/opencode-docker/data/` folder to the new machine!
-   * Everything important lives in `data/secrets/`, `data/opencode/`, and `data/bifrost/`.
-   * *(Optional)* You can exclude `data/shared-cache/` during backup/copy to skip regenerable `npm`, `pip`, `uv`, and Go caches.
-3. Make `ocd` executable (`chmod +x ocd`), add the alias `alias ocd="$HOME/opencode-docker/ocd"` to your shell profile, and start coding with `ocd`.
-
----
-
-## Gateway Management Commands
-
-When using the optional Bifrost Zero-Secret Gateway, manage the daemon directly from `ocd`:
-
+### 4. Gateway Management Commands
 ```bash
 ocd gateway start    # Start the Bifrost Gateway daemon (:8321)
 ocd gateway stop     # Stop the Bifrost Gateway daemon
-ocd gateway status   # Check if Bifrost Gateway is running
-ocd gateway logs     # View live streaming logs from Bifrost
-ocd gateway ui       # Open http://localhost:8321 in your default browser
+ocd gateway restart  # Restart after editing bifrost/config.json or bifrost.env
+ocd gateway status   # Check if gateway is running
+ocd gateway logs     # Stream live gateway logs
+ocd gateway ui       # Open http://localhost:8321 in your browser
 ```
+
+---
+
+## Configuring Agents (Configs, MCPs, Skills & Commands)
+
+Each agent stores its own isolated configuration under `data/`. Starter `.example` templates sit directly inside their target folders (`data/secrets/`, `data/opencode/global/config/`, `data/claude/`). None of the `data/` folders need to be pre-populated—`ocd` creates them automatically on first launch.
+
+### 1. Editing Configs Directly
+* **OpenCode global config:** Copy [opencode.json.example](data/opencode/global/config/opencode.json.example) &rarr; `data/opencode/global/config/opencode.json` (mounted to `/home/agent/.config/opencode/opencode.json`).
+* **Claude Code global config:** Copy [settings.json.example](data/claude/settings.json.example) &rarr; `data/claude/settings.json` and [.claude.json.example](data/claude/.claude.json.example) &rarr; `data/claude/.claude.json` (mounted via `CLAUDE_CONFIG_DIR=/home/agent/.claude`).
+* **Per-repo overrides:** `<repo>/opencode.json` (OpenCode), `<repo>/.mcp.json` / `<repo>/.claude/settings.json` (Claude Code), and `<repo>/container.env` (env overrides).
+
+### 2. Native MCP Servers (Without Bifrost)
+If you want OpenCode or Claude Code to spawn local stdio MCP tools inside the container instead of via Bifrost, define them directly in `opencode.json` or `.claude.json` (tool secrets go in `data/secrets/container.env`). Package downloads for `npx` MCP servers are cached in `data/shared-cache/npm` across runs.
+
+### 3. Skills, Slash Commands & Instructions (`SKILL.md`, `commands/*.md`)
+Both OpenCode and Claude Code load markdown skills and slash commands identically—just place them in the matching agent folder:
+
+| Type | OpenCode Path | Claude Code Path |
+| :--- | :--- | :--- |
+| **Global Skills** | `data/opencode/global/config/skills/<name>/SKILL.md` | `data/claude/skills/<name>/SKILL.md` |
+| **Project Skills** | `<repo>/.opencode/skills/<name>/SKILL.md` | `<repo>/.claude/skills/<name>/SKILL.md` |
+| **Global Commands** | `data/opencode/global/config/commands/<name>.md` | `data/claude/commands/<name>.md` |
+| **Project Commands** | `<repo>/.opencode/commands/<name>.md` | `<repo>/.claude/commands/<name>.md` |
+| **Global Instructions** | `data/opencode/global/config/AGENTS.md` | `data/claude/CLAUDE.md` |
+
+* **Example Skill (`skills/git-workflow/SKILL.md`):**
+  ```markdown
+  ---
+  name: git-workflow
+  description: Branching, conventional commits, and PR guidelines. Use when committing or opening PRs.
+  ---
+  Never push directly to main. Use conventional commits (`feat:`, `fix:`) and open PRs via `gh pr create`.
+  ```
+* **Example Slash Command (`commands/review-pr.md` &rarr; invoked as `/review-pr`):**
+  ```markdown
+  ---
+  description: Review staged git changes for bugs and security issues
+  ---
+  Review the staged diff (`git diff --staged`) and report critical bugs, security risks, and missing tests.
+  ```
+
+---
+
+## Updating CLIs & Adding System Packages
+
+* **Why versions don't auto-update on launch:** After first build, `ocd` reuses the local `opencode-dev:latest` image for ~0.4s startups, and `DISABLE_AUTOUPDATER=1` is set inside [Dockerfile](Dockerfile) so CLIs running as non-root `agent` don't attempt failing global updates.
+* **How to update OpenCode, Claude Code & container tools:**
+  ```bash
+  ocd --rebuild
+  ```
+  This runs `docker build --pull --no-cache` against the `node:24-bookworm-slim` Debian base image, installing the latest `opencode-ai`, `@anthropic-ai/claude-code`, `gh`, `uv`, `go`, and system packages cleanly.
+* **How to add OS packages:** The container intentionally omits `sudo`. Add Debian packages (`ffmpeg`, `postgresql-client`, etc.) to `apt-get install` in [Dockerfile](Dockerfile) and run `ocd --rebuild`.
+
+---
+
+## Data Persistence, Isolation & Sandbox Mode
+
+All secrets, configs, session histories, gateway state, and caches live inside `~/opencode-docker/data/` (git-ignored except `*.example` templates):
+
+```text
+~/opencode-docker/data/
+├── secrets/                        <-- Host & container credentials (NEVER mounted as a folder)
+│   ├── host.env                    <-- Host GitHub App IDs & runner settings
+│   ├── github-app.pem              <-- Host GitHub App RSA private key
+│   ├── container.env               <-- Container env (Bifrost virtual key or direct API keys)
+│   └── bifrost.env                 <-- Master upstream keys for Bifrost Gateway sidecar
+├── opencode/                       <-- Mounted ONLY when running OpenCode
+│   ├── global/
+│   │   ├── config/                 <-- opencode.json (+ opencode.json.example), skills, commands
+│   │   └── state/                  <-- model.json, session state, prompt history
+│   └── projects/
+│       └── <repo-name>-<hash>/
+│           └── share/              <-- Scoped SQLite conversation histories & logs
+├── claude/                         <-- Mounted ONLY when running Claude Code (CLAUDE_CONFIG_DIR)
+│   ├── .credentials.json           <-- OAuth tokens (`claude login`)
+│   ├── .claude.json                <-- Theme, onboarding, user MCPs (+ .claude.json.example)
+│   ├── settings.json               <-- Claude permissions & settings (+ settings.json.example)
+│   └── projects/                   <-- Per-repo Claude session transcripts
+├── bifrost/                        <-- Persistent Bifrost Gateway state (virtual keys, budgets, logs)
+└── shared-cache/                   <-- Regenerable tool caches (safe to skip in backups)
+    ├── npm/                        <-- Global npm cache for npx tools
+    └── projects/
+        └── <repo-name>-<hash>/
+            ├── cache/              <-- Isolated pip, uv, go-build caches (prevents cross-repo poisoning)
+            └── go/                 <-- Isolated Go module caches and binaries
+```
+
+* **Strict Agent & Project Isolation:** Running `ocd` only mounts `data/opencode/`; running `ocd -a claude` only mounts `data/claude/`. Neither agent can read the other's credentials or chat history, and each repository gets isolated dependency caches under `shared-cache/projects/<repo-name>-<hash>/`.
+* **`--sandbox` Mode:** Runs `ocd` without mounting `data/opencode/`, `data/claude/`, or `data/shared-cache/`. The container auto-deletes on exit (`--rm`) and leaves zero trace in `data/`—ideal for auditing untrusted repositories.
+
+---
+
+## Backup & Device Migration
+
+Because everything lives under one folder, backing up or moving to a new machine takes three steps:
+
+1. Clone `https://github.com/EngCamp/opencode-docker.git` to `~/opencode-docker` on the new machine.
+2. Copy `~/opencode-docker/data/` over from your backup.
+   * **Minimal backup:** Copy `data/secrets/`, `data/opencode/`, `data/claude/`, and `data/bifrost/` — you can skip `data/shared-cache/` since package caches regenerate automatically.
+   * *(Note: Per-project history folders under `data/opencode/projects/<name>-<hash>/` hash the full repository path, so keeping the same repo path on the new machine preserves session history links).*
+3. Re-add your shell alias (`chmod +x ~/opencode-docker/ocd`), run `ocd gateway start` (if using Option A), and launch `ocd`.
+
+---
+
+## GitHub App Setup & Multi-Org Behavior
+
+1. Create a GitHub App under your personal account or organization (**Settings &rarr; Developer settings &rarr; GitHub Apps &rarr; New GitHub App**):
+   * **Webhook:** Uncheck **Active**
+   * **Repository permissions:** **Contents** (`Read and write`), **Pull requests** (`Read and write`), **Issues** (`Read and write`, optional)
+   * **Installation scope:** If installing across multiple orgs you control, set **Where can this GitHub App be installed?** to **Any account** (or click **Make public** later under **Advanced &rarr; Danger zone**).
+2. Install the App onto only the specific repositories you want the agent to touch, copy the **App ID**, **App Slug**, **Installation ID** (from the installation URL), and download the private key to `data/secrets/github-app.pem`.
+3. **Multi-Org Auto-Discovery:** `ocd` inspects the active repo's git remote (`git@github.com:<owner>/<repo>.git`) and queries GitHub (`GET /repos/{owner}/{repo}/installation`) using your App JWT to mint a token scoped strictly to that organization. `GH_INSTALLATION_ID` in `host.env` serves as a fallback for folders without a GitHub remote.
+
+---
+
+## FAQ
+
+<details>
+<summary><strong>1. Are containers or the Docker image deleted when I exit?</strong></summary>
+
+Every run starts with `docker run --rm`, so **the container is automatically deleted on exit**, while the built **`opencode-dev:latest` image stays cached** locally for ~0.4s startups. Passing `--sandbox` additionally skips mounting `data/opencode/`, `data/claude/`, and `data/shared-cache/` so nothing persists to `data/`. Neither mode deletes the Docker image.
+</details>
+
+<details>
+<summary><strong>2. Do OpenCode and Claude Code auto-update on launch? How do I update them?</strong></summary>
+
+**No.** `ocd` reuses the cached image between runs and sets `DISABLE_AUTOUPDATER=1` so non-root CLIs never fail trying to overwrite root-owned global binaries. Run `ocd --rebuild` anytime to run `docker build --pull --no-cache` and pull the latest `node:24-bookworm-slim` base image, `opencode-ai`, `@anthropic-ai/claude-code`, `gh`, `uv`, and `go`.
+</details>
+
+<details>
+<summary><strong>3. Can the agent install packages inside a running container?</strong></summary>
+
+* **Project/user packages (`npm install`, `npx`, `pip install --user`, `uv`, `go install`):** Yes — they write inside `/workspace`, `/home/agent/.npm`, `/home/agent/.local`, and `/home/agent/go`, which are all owned by the non-root `agent` user.
+* **System-wide `apt-get install` or `npm install -g`:** Blocked at runtime *by design* because the container runs without `root` or `sudo`. Add permanent OS tools to `Dockerfile` and run `ocd --rebuild`.
+</details>
+
+<details>
+<summary><strong>4. Why does <code>ocd</code> block running inside <code>~/opencode-docker</code> unless I pass <code>--allow-self</code>?</strong></summary>
+
+`ocd` mounts the target workspace directory into the container. Allowing `~/opencode-docker` (or any subdirectory like `data/secrets/`, or parent directory like `~`) without `--allow-self` would expose `data/secrets/` (`github-app.pem`, `host.env`, `bifrost.env`) directly inside the sandbox.
+</details>
+
+<details>
+<summary><strong>5. How do I distinguish agent data, gateway data, and caches in <code>data/</code>?</strong></summary>
+
+Each component owns its own top-level folder: `data/secrets/` (env files and `.pem` key), `data/opencode/` (OpenCode configs/sessions), `data/claude/` (Claude auth/settings/sessions), `data/bifrost/` (Bifrost DB/logs/budgets), and `data/shared-cache/` (regenerable `npm`/`pip`/`uv`/`go` caches you can safely skip in backups).
+</details>
+
+<details>
+<summary><strong>6. Can I log into Claude Code via a Pro/Max subscription (OAuth) inside Docker?</strong></summary>
+
+**Yes.** Run `ocd --direct -a claude` (or `ccd --direct`) so `ANTHROPIC_BASE_URL` doesn't intercept Anthropic's OAuth endpoints. Claude detects there is no browser and prints a login URL — open it on your host browser, copy the auth code, and paste it back into the terminal. Credentials save to `data/claude/.credentials.json` across restarts.
+</details>
+
+<details>
+<summary><strong>7. Should I store Bifrost Virtual Keys in <code>container.env</code> or directly in <code>opencode.json</code> / <code>.claude.json</code>? Can LLMs and MCPs use separate keys?</strong></summary>
+
+* **Recommended:** Keep `BIFROST_API_KEY` (and optionally a separate `BIFROST_MCP_API_KEY`) in `data/secrets/container.env` and reference `{env:BIFROST_API_KEY}` / `{env:BIFROST_MCP_API_KEY}` in JSON configs. That keeps key rotation in one place and lets `ocd --direct` bypass Bifrost cleanly.
+* **Hardcoding keys directly in JSON works too** (e.g. via `claude mcp add`), and both JSON files stay git-ignored under `data/`, though `--direct` cannot strip keys hardcoded inside JSON configs.
+</details>
+
+<details>
+<summary><strong>8. Why does Bifrost ask for a "Setup Token" on first launch, and why must <code>bifrost.env</code> changes recreate the container?</strong></summary>
+
+Newer `maximhq/bifrost` images lock `/api` and the Web UI until `BIFROST_SETUP_TOKEN` is set in `data/secrets/bifrost.env` (generate one via `openssl rand -hex 24`) and pasted into the UI to create your first admin account. Because Docker freezes container env vars at creation time, plain `docker compose restart` won't reload edits to `bifrost.env` — `ocd gateway restart` runs `docker compose up -d --force-recreate` so updated secrets apply while `data/bifrost/` stays intact.
+</details>
+
+<details>
+<summary><strong>9. Why does "List Models" fail with <code>HTTP 405</code> on custom OpenAI-compatible providers (like <code>deploy.com</code>) in Bifrost?</strong></summary>
+
+Bifrost's OpenAI custom provider **appends `/v1/models`** to your `Base URL`. Including `/v1` in `Base URL` (e.g. `https://api-cdn.deploy.com/api/v1`) sends requests to `.../api/v1/v1/models`, triggering `HTTP 405`. Set `Base URL` **without** the trailing `/v1` (e.g. `https://api-cdn.deploy.com/api`) and keep allowed models as `*` (or add model IDs manually if they aren't in Bifrost's built-in catalog).
+</details>
+
+<details>
+<summary><strong>10. Can I add custom Bifrost models from the <code>opencode</code> CLI?</strong></summary>
+
+**No.** `opencode models` only lists models and `opencode providers login` only configures built-in catalog providers (`models.dev`). Custom models under `"provider": { "bifrost": { "models": { ... } } }` must be added in `data/opencode/global/config/opencode.json`.
+</details>
+
+<details>
+<summary><strong>11. Do I need to restart or rebuild after editing configs?</strong></summary>
+
+* **`opencode.json`, `.claude.json`, `settings.json`, or `container.env`:** No `--rebuild` needed — just exit and re-run `ocd` so the new session reads the updated config/env.
+* **Bifrost UI changes:** Take effect immediately (no restart needed).
+* **`data/secrets/bifrost.env` or `bifrost/config.json`:** Run `ocd gateway restart`.
+* **`Dockerfile`:** Run `ocd --rebuild`.
+</details>
+
+<details>
+<summary><strong>12. Can one GitHub App work across multiple organizations?</strong></summary>
+
+**Yes.** Set **"Where can this GitHub App be installed?"** to **Any account** (or click **Make public** under **Advanced &rarr; Danger zone** — your code remains private unless installed on a repo, and no tokens can be minted without your host `github-app.pem`). `ocd` auto-detects the active repo's `installation_id` from its git remote, though each active container session is scoped to one organization at a time (use separate terminal tabs for concurrent multi-org work).
+</details>
 
 ---
 
 ## Security Boundaries & Recommended Safeguards
 
-While `ocd` guarantees complete host machine isolation, autonomous agents with workspace write access still benefit from defense-in-depth safeguards:
-* **Zero-Secret Isolation:** Route through the [Bifrost Gateway](bifrost/README.md) to keep master LLM keys and tool credentials off the container filesystem.
-* **GitHub Branch Protection:** Enforce PR reviews and block direct pushes to `main`.
-* **Disable Force Pushes:** Ensure `Allow force pushes` is disabled in GitHub branch rulesets.
-* **Strict App Scoping:** Grant the GitHub App access only to specific target repositories.
-* **Provider Spend Limits:** Set monthly hard caps in your LLM provider dashboards to prevent runaway loops.
-* **Lockfiles:** Commit package lockfiles (`package-lock.json`, `uv.lock`, etc.) to prevent hallucinated package attacks.
+While `ocd` isolates your host machine, autonomous agents still have write access to the mounted workspace and outbound network access:
+
+* **Enforce Branch Protection:** Require PR reviews and CI checks before merging to `main`, and disable force pushes and deletions.
+* **Strict App Scoping:** Grant your GitHub App access only to specific repositories—never select "All repositories" on sensitive orgs, and never grant `Administration` permission.
+* **Set Spend Caps:** Enforce virtual-key budgets in Bifrost and monthly hard caps on upstream LLM dashboards.
+* **Commit Lockfiles & Inspect Diffs:** Commit `package-lock.json`, `uv.lock`, `pnpm-lock.yaml`, and `go.sum`, and review dependency changes to guard against hallucinated package ("slopsquatting") attacks.
 
 ---
 
 ## Future Enhancements
 
-* **Simultaneous Multi-Organization Token Routing:** Enable concurrent authentication across multiple private GitHub organizations within a single container session using Git's native `credential.useHttpPath = true`. This will automatically mint and route distinct installation tokens for submodules or cross-org monorepos (e.g. `github.com/OrgA/*` and `github.com/OrgB/*`) without manual token switching.
+* **Simultaneous Multi-Organization Token Routing:** Enable concurrent authentication across multiple private GitHub organizations within a single container session using Git's `credential.useHttpPath = true`, automatically routing distinct installation tokens for submodules or cross-org monorepos (`github.com/OrgA/*` and `github.com/OrgB/*`).
+* **Multi-Agent Support (Codex CLI):** Expand agent support beyond OpenCode and Claude Code to include OpenAI Codex CLI (`-a codex` / `cxd`) with isolated persistence under `data/codex/`.
