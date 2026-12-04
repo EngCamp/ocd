@@ -1,16 +1,23 @@
-# OpenCode in Docker (`ocd`)
+# **ocd** — Isolated Docker Sandbox for AI Coding Agents
 
-Run coding AI agents securely without exposing your entire filesystem and secrets to the agent:
-* `ocd` uses a non-root Docker container with short-lived, host-minted GitHub App authentication tokens.
-* For best security, use built-in Bifrost LLM/MCP proxying to avoid exposing secret keys to the agent.
-* Back up and migrate to different devices by simply copying the `data/` folder.
+> [!NOTE]
+> I am paranoid enough about letting AI agents run freely on my system, but I couldn't afford to buy a mac mini or separate PC just for running coding agents. Nor I wanted to dual boot or use VMs etc. So I created this project initially for running just opencode in container using a shell alias OCD. Soon this evolved to run: ClaudeCode, OMP, Codex etc. I liked the acronym enough that both the CLI and repo now carry the name `ocd`. I now know that my system is as safe as the docker system and that's good enough for now.
+
+Run AI coding agents securely without exposing your entire filesystem and secrets to the agent:
+1. `ocd` uses a non-root Docker container with short-lived, host-minted GitHub App authentication tokens.
+1. Use built-in Bifrost LLM/MCP proxy support and avoid giving secrets directly to agents.
+1. Back up and migrate to different device by copying `data/` folder.
 
 **Available CLI Agents:**
-* **OpenCode (`opencode`)** — Default (`ocd`)
-* **Claude Code (`claude`)** — Supported (`ocd -a claude` or `ccd` symlink)
-* **OpenAI Codex CLI (`codex`)** — Planned *(see [Future Enhancements](#future-enhancements))*
 
-Works on **macOS (Apple Silicon & Intel)** and **Linux (x86_64 & ARM64)**.
+| Agent | Status | How to Run |
+| :--- | :--- | :--- |
+| **OpenCode (`opencode`)** | Default | `ocd` |
+| **Claude Code (`claude`)** | Supported | `ocd -a claude` *(or set up `ccd` symlink)* |
+
+*(Set `DEFAULT_AGENT="claude"` in `data/secrets/host.env`—or export `DEFAULT_AGENT` in your shell—to change what `ocd` launches by default.)*
+
+Works on **macOS** and **Linux**.
 
 ---
 
@@ -23,7 +30,7 @@ Running an autonomous coding agent directly on your host exposes `~/.ssh`, cloud
 | **Filesystem Isolation** | Mounts only your target workspace directory rather than `~`. | Blocks the agent from reading sibling repos, host dotfiles, or system credentials. |
 | **GitHub App Identity** | Authenticates `git` and `gh` as a scoped GitHub App bot (`your-app[bot]`) instead of `~/.ssh` or PATs. | Prevents "Shadow AI" commits and limits repo access strictly to selected repositories. |
 | **Zero Private Key Exposure** | Keeps `github-app.pem` strictly on the host (`data/secrets/`). Mounts only a 1-hour installation token at `/run/secrets/github_token:ro` (auto-refreshed every 40 min). | Prevents the master GitHub App private key from being exfiltrated via prompt injection or dependencies. |
-| **Self-Repo Execution Guard** | Blocks `ocd` from running inside or overlapping the `opencode-docker` runner repo unless `--allow-self` is passed. | Prevents accidental mounting of `data/secrets/` and host runner state into the agent container. |
+| **Self-Repo Execution Guard** | Blocks `ocd` from running inside or overlapping the `ocd` runner repo unless `--allow-self` is passed. | Prevents accidental mounting of `data/secrets/` and host runner state into the agent container. |
 | **Zero-Secret LLM & MCP Mode** | Optional host-side **[Bifrost Gateway](#bifrost-zero-secret-gateway-llms--mcps)** holds master LLM/MCP keys outside Docker; the container only receives a virtual key. | Keeps real `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and tool secrets out of container memory and `printenv`. |
 | **Native Non-Root Execution** | Container runs natively as non-root `agent` matching your host UID/GID at build time. | Reduces breakout blast radius and keeps host file ownership clean without slow `chown -R` crawls. |
 | **Ephemeral Containers (`--rm`)** | Every invocation launches a fresh container (`docker run --rm`) that auto-deletes on exit, while keeping the built Docker image cached (~0.4s startup). | Eliminates leftover container state between runs; use `--sandbox` to also disable persistent `data/` mounts. |
@@ -35,26 +42,30 @@ Running an autonomous coding agent directly on your host exposes `~/.ssh`, cloud
 Follow these steps in order:
 
 ### 1. Clone the Repository
-Clone into your home directory (recommended). If cloning elsewhere, update `~/opencode-docker` in the steps below accordingly:
+Clone into your home directory (recommended). If cloning elsewhere, replace `~/ocd` (and `$HOME/ocd` in the steps below) with your chosen directory:
 
 ```bash
-git clone https://github.com/EngCamp/opencode-docker.git ~/opencode-docker
-cd ~/opencode-docker
+git clone https://github.com/EngCamp/ocd.git ~/ocd
+cd ~/ocd
 ```
 
 ### 2. Add the `ocd` Alias to Your Shell
-Make `ocd` executable and add the alias now so `ocd` commands in the next steps work anywhere:
+Make `ocd` executable and add the alias now so `ocd` commands in the next steps work anywhere *(if you cloned outside `~/ocd`, replace `$HOME/ocd` with your actual directory path)*:
 
 ```bash
-chmod +x ~/opencode-docker/ocd
+chmod +x ~/ocd/ocd
 
 # macOS (zsh):
-echo 'alias ocd="$HOME/opencode-docker/ocd"' >> ~/.zshrc && source ~/.zshrc
+echo 'alias ocd="$HOME/ocd/ocd"' >> ~/.zshrc && source ~/.zshrc
+# Optional: shortcut for Claude Code:
+# echo 'alias ccd="$HOME/ocd/ocd -a claude"' >> ~/.zshrc && source ~/.zshrc
 
 # Linux (bash):
-echo 'alias ocd="$HOME/opencode-docker/ocd"' >> ~/.bashrc && source ~/.bashrc
+echo 'alias ocd="$HOME/ocd/ocd"' >> ~/.bashrc && source ~/.bashrc
+# Optional: shortcut for Claude Code:
+# echo 'alias ccd="$HOME/ocd/ocd -a claude"' >> ~/.bashrc && source ~/.bashrc
 ```
-*(Alternatively, symlink `ocd` into `~/.local/bin` or `/usr/local/bin`. Symlinking as `ccd` automatically defaults to Claude Code: `ln -s ~/opencode-docker/ocd ~/.local/bin/ccd`.)*
+*(Alternatively, symlink `ocd` into `~/.local/bin` or `/usr/local/bin`)*
 
 ### 3. Configure Secrets (`data/secrets/`)
 
@@ -62,19 +73,20 @@ All secrets are kept under `data/secrets/` on the host and are never mounted int
 
 1. **Create a GitHub App & Save the Private Key (`data/secrets/github-app.pem`):**
    * Open [New GitHub App](https://github.com/settings/apps/new) (or in your Org: **Settings &rarr; Developer settings &rarr; GitHub Apps &rarr; New GitHub App**).
-   * Enter a **GitHub App name** (e.g., `my-opencode-bot`) and any **Homepage URL** (e.g., `https://opencode.ai`).
+   * Enter a **GitHub App name** (e.g., `my-ocd-bot`) and any **Homepage URL** (e.g., `https://github.com/EngCamp/ocd`).
    * **Uncheck** **Webhook &rarr; Active** *(required, otherwise GitHub asks for a webhook URL)*.
    * Under **Repository permissions**, grant:
      * **Contents:** `Read and write` *(push branches/commits)*
      * **Pull requests:** `Read and write` *(open/comment on PRs)*
+     * *(Optional)* Add any other scopes/permissions you need (e.g., **Issues**, **Actions: Read-only**), avoiding **Administration**.
    * Click **Create GitHub App**. On the App's **General** page:
      * Copy your **App ID** and **App Slug** *(the URL name after `github.com/apps/`)*.
      * Scroll down and click **Generate a private key** to download the `.pem` file, then move and lock it:
        ```bash
-       mv ~/Downloads/your-app.private-key.pem ~/opencode-docker/data/secrets/github-app.pem
-       chmod 600 ~/opencode-docker/data/secrets/github-app.pem
+       mv ~/Downloads/your-app.private-key.pem ~/ocd/data/secrets/github-app.pem
+       chmod 600 ~/ocd/data/secrets/github-app.pem
        ```
-   * Click **Install App** in the left sidebar, install it onto only the repositories you want the agent to access, and copy the **Installation ID** from the browser URL (`.../installations/<id>`).
+   * Click **Install App** in the left sidebar, choose your target account/org, pick **Only select repositories** *(recommended to limit access to specific repos)* or **All repositories** *(access to all current & future repos in that org/account)*, and copy the **Installation ID** from the browser URL (`.../installations/<id>`).
    *(See [GitHub App Setup & Multi-Org Behavior](#github-app-setup--multi-org-behavior) for using one App across multiple organizations.)*
 
 2. **Configure Host Runner (`data/secrets/host.env`):**
@@ -86,9 +98,10 @@ All secrets are kept under `data/secrets/` on the host and are never mounted int
    ```dotenv
    GH_APP_ID="123456"
    GH_INSTALLATION_ID="87654321"
-   GH_APP_SLUG="your-org-opencode-bot"
+   GH_APP_SLUG="your-org-ocd-bot"
    GH_APP_KEY_PATH="./data/secrets/github-app.pem"
-   OPENCODE_IMAGE="opencode-dev:latest"
+   DEFAULT_AGENT="opencode"   # Optional: opencode (default) or claude
+   OCD_IMAGE="ocd:latest"
    BIFROST_PORT="8321"
    ```
 
@@ -134,7 +147,7 @@ ocd -a claude
 ocd ~/projects/my-repo
 ocd -a claude ~/projects/my-repo
 ```
-*On first run, `ocd` builds and caches the `opencode-dev:latest` Docker image. Every run creates a fresh container (`docker run --rm`) that is **auto-deleted on exit**, while your cached image and `data/` remain intact.*
+*On first run, `ocd` builds and caches the `ocd:latest` Docker image. Every run creates a fresh container (`docker run --rm`) that is **auto-deleted on exit**, while your cached image and `data/` remain intact.*
 
 ---
 
@@ -142,19 +155,19 @@ ocd -a claude ~/projects/my-repo
 
 | Command | Description |
 | :--- | :--- |
-| `ocd` | Launch OpenCode in current directory |
+| `ocd` | Launch default agent (`opencode`, or `DEFAULT_AGENT` if set) in current directory |
 | `ocd -a claude` *(or `ccd`)* | Launch Claude Code in current directory (isolated to `data/claude/`) |
 | `ocd ~/projects/my-app` | Launch default agent in a specific project directory |
 | `ocd --sandbox .` | Disposable sandbox session: auto-deletes container on exit (like all runs) **and** skips `data/opencode/`, `data/claude/` & `data/shared-cache/` mounts so nothing persists to `data/`. *(Does not delete the cached Docker image).* |
 | `ocd --direct` | Bypass Bifrost gateway proxy URLs and virtual keys for this session (use direct API keys or Claude OAuth) |
 | `ocd --allow-self` | Explicitly allow running inside or overlapping the `ocd` runner repo itself (blocked by default) |
-| `ocd --rebuild` | Pull latest base image and rebuild `opencode-dev:latest` (how you update CLI tools & add packages) |
+| `ocd --rebuild` | Pull latest base image and rebuild `ocd:latest` (how you update CLI tools & add packages) |
 | `ocd -- <command>` | Run another CLI/command in the current directory (e.g. `ocd -- bash`, `ocd -- git status`, `ocd -- gh pr list`) |
 | `ocd <dir> <command>` | Run another CLI/command in a specific directory (e.g. `ocd ~/projects/my-app bash`, `ocd ~/projects/my-app -- --version`) |
 | `ocd gateway start \| stop \| status \| logs \| ui` | Manage the Bifrost Gateway daemon and open its dashboard (`http://localhost:8321`) |
 | `ocd --help` | Display CLI options and usage |
 
-### Available CLIs & Running Commands Other Than OpenCode
+### Available CLIs & Running Custom Commands
 
 Because the container runs with pre-authenticated `git` and `gh`, you can use it as an isolated toolbox for any pre-installed CLI:
 
@@ -295,7 +308,7 @@ Both OpenCode and Claude Code load markdown skills and slash commands identicall
 
 ## Updating CLIs & Adding System Packages
 
-* **Why versions don't auto-update on launch:** After first build, `ocd` reuses the local `opencode-dev:latest` image for ~0.4s startups, and `DISABLE_AUTOUPDATER=1` is set inside [Dockerfile](Dockerfile) so CLIs running as non-root `agent` don't attempt failing global updates.
+* **Why versions don't auto-update on launch:** After first build, `ocd` reuses the local `ocd:latest` image for ~0.4s startups, and `DISABLE_AUTOUPDATER=1` is set inside [Dockerfile](Dockerfile) so CLIs running as non-root `agent` don't attempt failing global updates.
 * **How to update OpenCode, Claude Code & container tools:**
   ```bash
   ocd --rebuild
@@ -307,10 +320,10 @@ Both OpenCode and Claude Code load markdown skills and slash commands identicall
 
 ## Data Persistence, Isolation & Sandbox Mode
 
-All secrets, configs, session histories, gateway state, and caches live inside `~/opencode-docker/data/` (git-ignored except `*.example` templates):
+All secrets, configs, session histories, gateway state, and caches live inside `~/ocd/data/` (git-ignored except `*.example` templates):
 
 ```text
-~/opencode-docker/data/
+~/ocd/data/
 ├── secrets/                        <-- Host & container credentials (NEVER mounted as a folder)
 │   ├── host.env                    <-- Host GitHub App IDs & runner settings
 │   ├── github-app.pem              <-- Host GitHub App RSA private key
@@ -346,11 +359,11 @@ All secrets, configs, session histories, gateway state, and caches live inside `
 
 Because everything lives under one folder, backing up or moving to a new machine takes three steps:
 
-1. Clone `https://github.com/EngCamp/opencode-docker.git` to `~/opencode-docker` on the new machine.
-2. Copy `~/opencode-docker/data/` over from your backup.
+1. Clone `https://github.com/EngCamp/ocd.git` to `~/ocd` on the new machine.
+2. Copy `~/ocd/data/` over from your backup.
    * **Minimal backup:** Copy `data/secrets/`, `data/opencode/`, `data/claude/`, and `data/bifrost/` — you can skip `data/shared-cache/` since package caches regenerate automatically.
    * *(Note: Per-project history folders under `data/opencode/projects/<name>-<hash>/` hash the full repository path, so keeping the same repo path on the new machine preserves session history links).*
-3. Re-add your shell alias (`chmod +x ~/opencode-docker/ocd`), run `ocd gateway start` (if using Option A), and launch `ocd`.
+3. Re-add your shell alias (`chmod +x ~/ocd/ocd`), run `ocd gateway start` (if using Option A), and launch `ocd`.
 
 ---
 
@@ -358,9 +371,9 @@ Because everything lives under one folder, backing up or moving to a new machine
 
 1. Create a GitHub App under your personal account or organization (**Settings &rarr; Developer settings &rarr; GitHub Apps &rarr; New GitHub App**):
    * **Webhook:** Uncheck **Active**
-   * **Repository permissions:** **Contents** (`Read and write`), **Pull requests** (`Read and write`), **Issues** (`Read and write`, optional)
+   * **Repository permissions:** **Contents** (`Read and write`), **Pull requests** (`Read and write`), **Issues** (`Read and write`, optional), plus any other scopes you need (avoid **Administration**)
    * **Installation scope:** If installing across multiple orgs you control, set **Where can this GitHub App be installed?** to **Any account** (or click **Make public** later under **Advanced &rarr; Danger zone**).
-2. Install the App onto only the specific repositories you want the agent to touch, copy the **App ID**, **App Slug**, **Installation ID** (from the installation URL), and download the private key to `data/secrets/github-app.pem`.
+2. Install the App onto your account or org — choosing **Only select repositories** *(recommended)* for specific repos or **All repositories** for full org/account access — then copy the **App ID**, **App Slug**, **Installation ID** (from the installation URL), and download the private key to `data/secrets/github-app.pem`.
 3. **Multi-Org Auto-Discovery:** `ocd` inspects the active repo's git remote (`git@github.com:<owner>/<repo>.git`) and queries GitHub (`GET /repos/{owner}/{repo}/installation`) using your App JWT to mint a token scoped strictly to that organization. `GH_INSTALLATION_ID` in `host.env` serves as a fallback for folders without a GitHub remote.
 
 ---
@@ -370,7 +383,7 @@ Because everything lives under one folder, backing up or moving to a new machine
 <details>
 <summary><strong>1. Are containers or the Docker image deleted when I exit?</strong></summary>
 
-Every run starts with `docker run --rm`, so **the container is automatically deleted on exit**, while the built **`opencode-dev:latest` image stays cached** locally for ~0.4s startups. Passing `--sandbox` additionally skips mounting `data/opencode/`, `data/claude/`, and `data/shared-cache/` so nothing persists to `data/`. Neither mode deletes the Docker image.
+Every run starts with `docker run --rm`, so **the container is automatically deleted on exit**, while the built **`ocd:latest` image stays cached** locally for ~0.4s startups. Passing `--sandbox` additionally skips mounting `data/opencode/`, `data/claude/`, and `data/shared-cache/` so nothing persists to `data/`. Neither mode deletes the Docker image.
 </details>
 
 <details>
@@ -387,9 +400,9 @@ Every run starts with `docker run --rm`, so **the container is automatically del
 </details>
 
 <details>
-<summary><strong>4. Why does <code>ocd</code> block running inside <code>~/opencode-docker</code> unless I pass <code>--allow-self</code>?</strong></summary>
+<summary><strong>4. Why does <code>ocd</code> block running inside <code>~/ocd</code> unless I pass <code>--allow-self</code>?</strong></summary>
 
-`ocd` mounts the target workspace directory into the container. Allowing `~/opencode-docker` (or any subdirectory like `data/secrets/`, or parent directory like `~`) without `--allow-self` would expose `data/secrets/` (`github-app.pem`, `host.env`, `bifrost.env`) directly inside the sandbox.
+`ocd` mounts the target workspace directory into the container. Allowing `~/ocd` (or any subdirectory like `data/secrets/`, or parent directory like `~`) without `--allow-self` would expose `data/secrets/` (`github-app.pem`, `host.env`, `bifrost.env`) directly inside the sandbox.
 </details>
 
 <details>
@@ -460,4 +473,3 @@ While `ocd` isolates your host machine, autonomous agents still have write acces
 ## Future Enhancements
 
 * **Simultaneous Multi-Organization Token Routing:** Enable concurrent authentication across multiple private GitHub organizations within a single container session using Git's `credential.useHttpPath = true`, automatically routing distinct installation tokens for submodules or cross-org monorepos (`github.com/OrgA/*` and `github.com/OrgB/*`).
-* **Multi-Agent Support (Codex CLI):** Expand agent support beyond OpenCode and Claude Code to include OpenAI Codex CLI (`-a codex` / `cxd`) with isolated persistence under `data/codex/`.

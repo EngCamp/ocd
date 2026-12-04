@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
-# OpenCode Docker CLI (ocd)
-# Runs autonomous . coding agents in an ephemeral, hardened Docker container
+# ocd — Isolated Docker Sandbox CLI for AI Coding Agents
+# Runs autonomous AI coding agents in an ephemeral, hardened Docker container
 # with GitHub App credentials, non-root execution, and tiered storage.
 # =============================================================================
 
@@ -24,6 +24,7 @@ SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 DATA_ROOT="$SCRIPT_DIR/data"
 SECRETS_DIR="$DATA_ROOT/secrets"
 HOST_ENV_FILE="${HOST_ENV_FILE:-$SECRETS_DIR/host.env}"
+_SHELL_DEFAULT_AGENT="${DEFAULT_AGENT:-}"
 
 if [ -f "$HOST_ENV_FILE" ]; then
     set -a
@@ -32,10 +33,13 @@ if [ -f "$HOST_ENV_FILE" ]; then
     set +a
 fi
 
+DEFAULT_AGENT="${_SHELL_DEFAULT_AGENT:-${DEFAULT_AGENT:-opencode}}"
+
 GH_APP_ID="${GH_APP_ID:-${gh_app_id:-}}"
 GH_INSTALLATION_ID="${GH_INSTALLATION_ID:-${gh_install_id:-}}"
 GH_APP_SLUG="${GH_APP_SLUG:-${gh_app_slug:-}}"
-IMAGE_NAME="${OPENCODE_IMAGE:-}"
+OCD_IMAGE="${OCD_IMAGE:-${OPENCODE_IMAGE:-}}"
+IMAGE_NAME="$OCD_IMAGE"
 BOT_KEY_PATH="${GH_APP_KEY_PATH:-}"
 if [ -n "$BOT_KEY_PATH" ] && [[ "$BOT_KEY_PATH" != /* ]]; then
     BOT_KEY_PATH="$SCRIPT_DIR/${BOT_KEY_PATH#./}"
@@ -54,7 +58,7 @@ END_OF_OPTIONS=false
 SCRIPT_NAME=$(basename "$0")
 case "$SCRIPT_NAME" in
     ccd) AGENT="claude" ;;
-    *)   AGENT="${DEFAULT_AGENT:-opencode}" ;;
+    *)   AGENT="$DEFAULT_AGENT" ;;
 esac
 
 require_host_vars() {
@@ -126,14 +130,14 @@ fi
 
 show_help() {
     cat << EOF
-OpenCode Docker CLI (ocd)
+ocd — Isolated Docker Sandbox CLI for AI Coding Agents
 
 Usage:
   ocd [options] [workspace_dir] [--] [command [args...]]
   ocd gateway [start|stop|status|logs|ui]
 
 Options:
-  -a, --agent <name>    Coding agent to launch: opencode (default) or claude (or symlink ccd)
+  -a, --agent <name>    Coding agent to launch: opencode or claude (default: DEFAULT_AGENT or opencode; symlink ccd forces claude)
   --rebuild             Rebuild the Docker image with your host UID/GID
   --sandbox, --isolated Run in disposable sandbox mode (no caches or stored state)
   --direct              Bypass Bifrost gateway base URLs for this session (use direct API keys/OAuth)
@@ -167,7 +171,7 @@ while [ $# -gt 0 ]; do
             exit 0
             ;;
         --rebuild)
-            require_host_vars OPENCODE_IMAGE
+            require_host_vars OCD_IMAGE
             echo "Rebuilding $IMAGE_NAME (--pull --no-cache)..."
             docker build --pull --no-cache \
                 --build-arg USER_UID="$(id -u)" \
@@ -269,7 +273,7 @@ fi
 # -----------------------------------------------------------------------------
 # 5. Validate Host Configuration & GitHub App Private Key
 # -----------------------------------------------------------------------------
-require_host_vars GH_APP_ID GH_APP_SLUG GH_APP_KEY_PATH OPENCODE_IMAGE BIFROST_PORT
+require_host_vars GH_APP_ID GH_APP_SLUG GH_APP_KEY_PATH OCD_IMAGE BIFROST_PORT
 
 if [ "$GH_APP_ID" = "YOUR_APP_ID" ]; then
     echo "Error: GitHub App configuration is missing." >&2
@@ -399,7 +403,7 @@ mint_with_retry() {
 # -----------------------------------------------------------------------------
 # 7. Create Ephemeral Token File & Resilient Background Refresher
 # -----------------------------------------------------------------------------
-TOKEN_FILE=$(mktemp "${TMPDIR:-/tmp}/opencode_token.XXXXXX")
+TOKEN_FILE=$(mktemp "${TMPDIR:-/tmp}/ocd_token.XXXXXX")
 chmod 600 "$TOKEN_FILE"
 
 INITIAL_TOKEN=$(mint_with_retry 3 2 false)
