@@ -7,6 +7,7 @@ app.pem
 # Exclude persistent data, caches, and session history
 data/
 .data/
+cache/
 
 # Exclude repository metadata and documentation from build context
 .git

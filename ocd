@@ -22,6 +22,7 @@ SCRIPT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 # 2. Load Configuration (.env file or Environment Variables)
 # -----------------------------------------------------------------------------
 DATA_ROOT="$SCRIPT_DIR/data"
+CACHE_ROOT="$SCRIPT_DIR/cache"
 SECRETS_DIR="$DATA_ROOT/secrets"
 HOST_ENV_FILE="${HOST_ENV_FILE:-$SECRETS_DIR/host.env}"
 _SHELL_DEFAULT_AGENT="${DEFAULT_AGENT:-}"
@@ -513,17 +514,17 @@ if [ "$DIRECT_MODE" = true ]; then
 fi
 
 if [ "$SANDBOX_MODE" = false ]; then
-    # 1. SHARED CACHE: Global npm cache & per-project toolchain caches (regenerable)
+    # 1. CACHE: Global npm cache & per-project toolchain caches (regenerable; stored outside data/)
     project_name=$(basename "$WORKSPACE_DIR")
     project_hash=$(python3 -c "import hashlib; print(hashlib.md5('''$WORKSPACE_DIR'''.encode()).hexdigest()[:8])" 2>/dev/null || printf '%s' "$WORKSPACE_DIR" | md5sum 2>/dev/null | cut -c1-8 || printf '%s' "$WORKSPACE_DIR" | md5 2>/dev/null | cut -c1-8)
     project_id="${project_name}-${project_hash}"
-    shared_project_cache="$DATA_ROOT/shared-cache/projects/$project_id"
+    project_cache="$CACHE_ROOT/projects/$project_id"
 
-    mkdir -p "$DATA_ROOT/shared-cache/npm" "$shared_project_cache"/{cache,go}
+    mkdir -p "$CACHE_ROOT/npm" "$project_cache"/{cache,go}
     mounts+=(
-        -v "$DATA_ROOT/shared-cache/npm":/home/agent/.npm
-        -v "$shared_project_cache/cache":/home/agent/.cache
-        -v "$shared_project_cache/go":/home/agent/go
+        -v "$CACHE_ROOT/npm":/home/agent/.npm
+        -v "$project_cache/cache":/home/agent/.cache
+        -v "$project_cache/go":/home/agent/go
     )
 
     # 2. AGENT-SPECIFIC PERSISTENCE: Strictly isolated per agent
@@ -540,8 +541,12 @@ if [ "$SANDBOX_MODE" = false ]; then
         mounts+=(-v "$DATA_ROOT/claude":/home/agent/.claude)
         env_args+=(-e CLAUDE_CONFIG_DIR=/home/agent/.claude)
     elif [ "$AGENT" = "omp" ]; then
-        mkdir -p "$DATA_ROOT/omp/agent"
-        mounts+=(-v "$DATA_ROOT/omp":/home/agent/.omp)
+        mkdir -p "$DATA_ROOT/omp/agent" "$CACHE_ROOT/omp-natives"
+        mounts+=(
+            -v "$DATA_ROOT/omp":/home/agent/.omp
+            -v "$CACHE_ROOT/omp-natives":/home/agent/.omp-natives
+        )
+        env_args+=(-e PI_NATIVES_DIR=/home/agent/.omp-natives)
     fi
 fi
 

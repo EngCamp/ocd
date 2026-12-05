@@ -34,6 +34,7 @@ data/omp/agent/*
 !data/omp/agent/mcp.json.example
 
 .data/
+cache/
 bifrost/data/
 
 # Drafts and blog articles

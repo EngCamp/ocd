@@ -166,7 +166,7 @@ ocd -a omp ~/projects/my-repo
 | `ocd -a claude` *(or `ccd`)* | Launch Claude Code in current directory (isolated to `data/claude/`) |
 | `ocd -a omp` *(or `ompd`)* | Launch Oh My Pi (OMP) in current directory (isolated to `data/omp/`) |
 | `ocd ~/projects/my-app` | Launch default agent in a specific project directory |
-| `ocd --sandbox .` | Disposable sandbox session: auto-deletes container on exit (like all runs) **and** skips `data/opencode/`, `data/claude/`, `data/omp/` & `data/shared-cache/` mounts so nothing persists to `data/`. *(Does not delete the cached Docker image).* |
+| `ocd --sandbox .` | Disposable sandbox session: auto-deletes container on exit (like all runs) **and** skips `data/opencode/`, `data/claude/`, `data/omp/` & `cache/` mounts so nothing persists to `data/` or `cache/`. *(Does not delete the cached Docker image).* |
 | `ocd --direct` | Bypass Bifrost gateway proxy URLs and virtual keys for this session (use direct API keys or Claude/OMP OAuth) |
 | `ocd --allow-self` | Explicitly allow running inside or overlapping the `ocd` runner repo itself (blocked by default) |
 | `ocd --rebuild` | Pull latest base image and rebuild `ocd:latest` (how you update CLI tools & add packages) |
@@ -290,7 +290,7 @@ Each agent stores its own isolated configuration under `data/`. Starter `.exampl
   * OMP's built-in browser tool does not come with pre-provisioned Chromium/WebKit libraries inside `node:24-bookworm-slim` (and WebKit engine downloads target `~/.o2/lib/abkit`, outside `data/omp/`).
 
 ### 2. Native MCP Servers (Without Bifrost)
-If you want OpenCode, Claude Code, or OMP to spawn local stdio MCP tools inside the container instead of via Bifrost, define them directly in `opencode.json`, `.claude.json`, or `mcp.json` (tool secrets go in `data/secrets/container.env`). Package downloads for `npx` MCP servers are cached in `data/shared-cache/npm` across runs.
+If you want OpenCode, Claude Code, or OMP to spawn local stdio MCP tools inside the container instead of via Bifrost, define them directly in `opencode.json`, `.claude.json`, or `mcp.json` (tool secrets go in `data/secrets/container.env`). Package downloads for `npx` MCP servers are cached in `cache/npm` across runs.
 
 ### 3. Skills, Slash Commands & Instructions (`SKILL.md`, `commands/*.md`)
 OpenCode, Claude Code, and OMP all load markdown skills and slash commands—just place them in the matching agent folder:
@@ -335,50 +335,52 @@ OpenCode, Claude Code, and OMP all load markdown skills and slash commands—jus
 
 ## Data Persistence, Isolation & Sandbox Mode
 
-All secrets, configs, session histories, gateway state, and caches live inside `~/ocd/data/` (git-ignored except `*.example` templates):
+Persistent state (secrets, configs, session histories, and gateway DB) lives under `~/ocd/data/`, while regenerable tool and runtime caches live separately under `~/ocd/cache/` (both git-ignored except `*.example` templates):
 
 ```text
-~/ocd/data/
-├── secrets/                        <-- Host & container credentials (NEVER mounted as a folder)
-│   ├── host.env                    <-- Host GitHub App IDs & runner settings
-│   ├── github-app.pem              <-- Host GitHub App RSA private key
-│   ├── container.env               <-- Container env (Bifrost virtual key or direct API keys)
-│   └── bifrost.env                 <-- Master upstream keys for Bifrost Gateway sidecar
-├── opencode/                       <-- Mounted ONLY when running OpenCode
-│   ├── global/
-│   │   ├── config/                 <-- opencode.json (+ opencode.json.example), skills, commands
-│   │   └── state/                  <-- model.json, session state, prompt history
-│   └── projects/
-│       └── <repo-name>-<hash>/
-│           └── share/              <-- Scoped SQLite conversation histories & logs
-├── claude/                         <-- Mounted ONLY when running Claude Code (CLAUDE_CONFIG_DIR)
-│   ├── .credentials.json           <-- OAuth tokens (`claude login`)
-│   ├── .claude.json                <-- Theme, onboarding, user MCPs (+ .claude.json.example)
-│   ├── settings.json               <-- Claude permissions & settings (+ settings.json.example)
-│   └── projects/                   <-- Per-repo Claude session transcripts
-├── omp/                            <-- Mounted ONLY when running OMP (/home/agent/.omp)
-│   └── agent/                      <-- config.yml, mcp.json (+ .example templates), models.yml, agent.db, sessions/
-├── bifrost/                        <-- Persistent Bifrost Gateway state (virtual keys, budgets, logs)
-└── shared-cache/                   <-- Regenerable tool caches (safe to skip in backups)
+~/ocd/
+├── data/                           <-- Persistent state & credentials (back up this folder directly)
+│   ├── secrets/                    <-- Host & container credentials (NEVER mounted as a folder)
+│   │   ├── host.env                <-- Host GitHub App IDs & runner settings
+│   │   ├── github-app.pem          <-- Host GitHub App RSA private key
+│   │   ├── container.env           <-- Container env (Bifrost virtual key or direct API keys)
+│   │   └── bifrost.env             <-- Master upstream keys for Bifrost Gateway sidecar
+│   ├── opencode/                   <-- Mounted ONLY when running OpenCode
+│   │   ├── global/
+│   │   │   ├── config/             <-- opencode.json (+ opencode.json.example), skills, commands
+│   │   │   └── state/              <-- model.json, session state, prompt history
+│   │   └── projects/
+│   │       └── <repo-name>-<hash>/
+│   │           └── share/          <-- Scoped SQLite conversation histories & logs
+│   ├── claude/                     <-- Mounted ONLY when running Claude Code (CLAUDE_CONFIG_DIR)
+│   │   ├── .credentials.json       <-- OAuth tokens (`claude login`)
+│   │   ├── .claude.json            <-- Theme, onboarding, user MCPs (+ .claude.json.example)
+│   │   ├── settings.json           <-- Claude permissions & settings (+ settings.json.example)
+│   │   └── projects/               <-- Per-repo Claude session transcripts
+│   ├── omp/                        <-- Mounted ONLY when running OMP (/home/agent/.omp)
+│   │   └── agent/                  <-- config.yml, mcp.json (+ .example templates), models.yml, agent.db, sessions/
+│   └── bifrost/                    <-- Persistent Bifrost Gateway state (virtual keys, budgets, logs)
+└── cache/                          <-- Regenerable tool & runtime caches (safe to skip in backups)
     ├── npm/                        <-- Global npm cache for npx tools
+    ├── omp-natives/                <-- Extracted OMP native addon & tree-sitter grammars (PI_NATIVES_DIR; OMP only)
     └── projects/
         └── <repo-name>-<hash>/
             ├── cache/              <-- Isolated pip, uv, go-build caches (prevents cross-repo poisoning)
             └── go/                 <-- Isolated Go module caches and binaries
 ```
 
-* **Strict Agent & Project Isolation:** Running `ocd` only mounts `data/opencode/`; running `ocd -a claude` only mounts `data/claude/`; running `ocd -a omp` only mounts `data/omp/`. None of the agents can read another agent's credentials or chat history, and each repository gets isolated dependency caches under `shared-cache/projects/<repo-name>-<hash>/`.
-* **`--sandbox` Mode:** Runs `ocd` without mounting `data/opencode/`, `data/claude/`, `data/omp/`, or `data/shared-cache/`. The container auto-deletes on exit (`--rm`) and leaves zero trace in `data/`—ideal for auditing untrusted repositories.
+* **Strict Agent & Project Isolation:** Running `ocd` only mounts `data/opencode/`; running `ocd -a claude` only mounts `data/claude/`; running `ocd -a omp` only mounts `data/omp/` and `cache/omp-natives/`. None of the agents can read another agent's credentials or chat history, and each repository gets isolated dependency caches under `cache/projects/<repo-name>-<hash>/`.
+* **`--sandbox` Mode:** Runs `ocd` without mounting `data/opencode/`, `data/claude/`, `data/omp/`, or `cache/`. The container auto-deletes on exit (`--rm`) and leaves zero trace in `data/` or `cache/`—ideal for auditing untrusted repositories.
 
 ---
 
 ## Backup & Device Migration
 
-Because everything lives under one folder, backing up or moving to a new machine takes three steps:
+Because durable state lives under `data/` and regenerable caches live separately under `cache/`, backing up or moving to a new machine takes three steps:
 
 1. Clone `https://github.com/EngCamp/ocd.git` to `~/ocd` on the new machine.
 2. Copy `~/ocd/data/` over from your backup.
-   * **Minimal backup:** Copy `data/secrets/`, `data/opencode/`, `data/claude/`, `data/omp/`, and `data/bifrost/` — you can skip `data/shared-cache/` since package caches regenerate automatically.
+   * **No cache exclusions needed:** `data/` holds only `secrets/`, `opencode/`, `claude/`, `omp/`, and `bifrost/`—package caches and OMP native binaries live under `cache/` and regenerate automatically.
    * *(Note: Per-project history folders under `data/opencode/projects/<name>-<hash>/` hash the full repository path, so keeping the same repo path on the new machine preserves session history links).*
 3. Re-add your shell alias (`chmod +x ~/ocd/ocd`), run `ocd gateway start` (if using Option A), and launch `ocd`.
 
@@ -400,7 +402,7 @@ Because everything lives under one folder, backing up or moving to a new machine
 <details>
 <summary><strong>1. Are containers or the Docker image deleted when I exit?</strong></summary>
 
-Every run starts with `docker run --rm`, so **the container is automatically deleted on exit**, while the built **`ocd:latest` image stays cached** locally for ~0.4s startups. Passing `--sandbox` additionally skips mounting `data/opencode/`, `data/claude/`, `data/omp/`, and `data/shared-cache/` so nothing persists to `data/`. Neither mode deletes the Docker image.
+Every run starts with `docker run --rm`, so **the container is automatically deleted on exit**, while the built **`ocd:latest` image stays cached** locally for ~0.4s startups. Passing `--sandbox` additionally skips mounting `data/opencode/`, `data/claude/`, `data/omp/`, and `cache/` so nothing persists to `data/` or `cache/`. Neither mode deletes the Docker image.
 </details>
 
 <details>
@@ -423,9 +425,9 @@ Every run starts with `docker run --rm`, so **the container is automatically del
 </details>
 
 <details>
-<summary><strong>5. How do I distinguish agent data, gateway data, and caches in <code>data/</code>?</strong></summary>
+<summary><strong>5. How do I distinguish agent data, gateway data, and caches in <code>data/</code> and <code>cache/</code>?</strong></summary>
 
-Each component owns its own top-level folder: `data/secrets/` (env files and `.pem` key), `data/opencode/` (OpenCode configs/sessions), `data/claude/` (Claude auth/settings/sessions), `data/omp/` (OMP configs/auth/sessions), `data/bifrost/` (Bifrost DB/logs/budgets), and `data/shared-cache/` (regenerable `npm`/`pip`/`uv`/`go` caches you can safely skip in backups).
+Persistent state lives in `data/` (`data/secrets/` for env files and `.pem` key, `data/opencode/` for OpenCode configs/sessions, `data/claude/` for Claude auth/settings/sessions, `data/omp/` for OMP configs/auth/sessions, and `data/bifrost/` for Bifrost DB/logs/budgets), while regenerable caches live separately in `cache/` (`cache/npm/`, `cache/omp-natives/`, and `cache/projects/<repo-name>-<hash>/` for `pip`/`uv`/`go`).
 </details>
 
 <details>
