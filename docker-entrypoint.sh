@@ -18,6 +18,9 @@ elif [ -n "${BIFROST_API_KEY:-}" ]; then
     fi
 fi
 
+# Keep OMP daemon sockets and locks on container-local /tmp rather than host bind mounts
+export OMP_DAEMON_DIR="${OMP_DAEMON_DIR:-/tmp/omp-daemon}"
+
 # Bridge OLLAMA_API_BASE (OpenCode) to OLLAMA_BASE_URL (OMP) when unset
 if [ -n "${OLLAMA_API_BASE:-}" ] && [ -z "${OLLAMA_BASE_URL:-}" ]; then
     export OLLAMA_BASE_URL="$OLLAMA_API_BASE"

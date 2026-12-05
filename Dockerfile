@@ -28,9 +28,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=golang:bookworm /usr/local/go /usr/local/go
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 
-# Install coding agent CLIs symmetrically
+# Install coding agent CLIs symmetrically (place omp under /opt/omp with manager.json so `omp update` points to `ocd --rebuild`)
 RUN npm install -g opencode-ai @anthropic-ai/claude-code && npm cache clean --force && \
-    curl -fsSL https://omp.sh/install | PI_INSTALL_DIR=/usr/local/bin sh
+    mkdir -p /opt/omp/bin && \
+    curl -fsSL https://omp.sh/install | PI_INSTALL_DIR=/opt/omp/bin sh && \
+    printf '{"manager":"ocd","name":"ocd --rebuild"}\n' > /opt/omp/manager.json && \
+    ln -sf /opt/omp/bin/omp /usr/local/bin/omp
 
 ARG USER_UID=1000
 ARG USER_GID=1000
@@ -58,6 +61,7 @@ ENV HOME="/home/agent"
 ENV GOPATH="/home/agent/go"
 ENV PATH="/home/agent/go/bin:/usr/local/go/bin:${PATH}"
 ENV DISABLE_AUTOUPDATER=1
+ENV OMP_DAEMON_DIR="/tmp/omp-daemon"
 
 WORKDIR /workspace
 

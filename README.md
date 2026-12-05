@@ -185,8 +185,9 @@ Because the container runs with pre-authenticated `git` and `gh`, you can use it
 * **Build & Shell Utilities:** `bash`, `sh`, `rg` (`ripgrep`), `curl`, `jq`, `openssl`, `gcc`/`g++`/`make`
 
 ```bash
-# Open an interactive shell inside the sandboxed container
+# Open an interactive shell inside the sandboxed container (pass -a omp to mount data/omp/ and OMP env)
 ocd -- bash
+ocd -a omp -- bash
 
 # Run Claude Code with extra agent flags inside a sandboxed container
 ocd -a claude -- --dangerously-skip-permissions
@@ -284,6 +285,9 @@ Each agent stores its own isolated configuration under `data/`. Starter `.exampl
 * **Claude Code global config:** Copy [settings.json.example](data/claude/settings.json.example) &rarr; `data/claude/settings.json` and [.claude.json.example](data/claude/.claude.json.example) &rarr; `data/claude/.claude.json` (mounted via `CLAUDE_CONFIG_DIR=/home/agent/.claude`).
 * **OMP global config:** Copy [config.yml.example](data/omp/agent/config.yml.example) &rarr; `data/omp/agent/config.yml` and [mcp.json.example](data/omp/agent/mcp.json.example) &rarr; `data/omp/agent/mcp.json` (mounted at `/home/agent/.omp/agent/`). Optional custom providers/overrides go in `data/omp/agent/models.yml`.
 * **Per-repo overrides:** `<repo>/opencode.json` (OpenCode), `<repo>/.mcp.json` / `<repo>/.claude/settings.json` (Claude Code), `<repo>/.omp/config.yml` / `<repo>/.omp/mcp.json` (OMP), and `<repo>/container.env` (env overrides).
+* **OMP project discovery & browser notes:**
+  * By default, OMP discovers project-level `.claude/`, `.codex/`, `opencode.json`, `AGENTS.md`, `CLAUDE.md`, and `<repo>/.env` (for unset env vars) unless restricted via `disabledProviders` or `mcp.enableProjectConfig: false` in `config.yml`.
+  * OMP's built-in browser tool does not come with pre-provisioned Chromium/WebKit libraries inside `node:24-bookworm-slim` (and WebKit engine downloads target `~/.o2/lib/abkit`, outside `data/omp/`).
 
 ### 2. Native MCP Servers (Without Bifrost)
 If you want OpenCode, Claude Code, or OMP to spawn local stdio MCP tools inside the container instead of via Bifrost, define them directly in `opencode.json`, `.claude.json`, or `mcp.json` (tool secrets go in `data/secrets/container.env`). Package downloads for `npx` MCP servers are cached in `data/shared-cache/npm` across runs.
