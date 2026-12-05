@@ -358,7 +358,9 @@ Persistent state (secrets, configs, session histories, and gateway DB) lives und
 │   │   ├── settings.json           <-- Claude permissions & settings (+ settings.json.example)
 │   │   └── projects/               <-- Per-repo Claude session transcripts
 │   ├── omp/                        <-- Mounted ONLY when running OMP (/home/agent/.omp)
-│   │   └── agent/                  <-- config.yml, mcp.json (+ .example templates), models.yml, agent.db, sessions/
+│   │   ├── agent/                  <-- config.yml, mcp.json (+ .example templates), models.yml, agent.db, sessions/
+│   │   ├── marketplaces.json       <-- Registered OMP plugin marketplaces
+│   │   └── plugins/                <-- installed_plugins.json, omp-plugins.lock.json, node_modules/ (plugins/cache/ uses Docker volume ocd-omp-plugins-cache)
 │   └── bifrost/                    <-- Persistent Bifrost Gateway state (virtual keys, budgets, logs)
 └── cache/                          <-- Regenerable tool & runtime caches (safe to skip in backups)
     ├── npm/                        <-- Global npm cache for npx tools
@@ -369,8 +371,8 @@ Persistent state (secrets, configs, session histories, and gateway DB) lives und
             └── go/                 <-- Isolated Go module caches and binaries
 ```
 
-* **Strict Agent & Project Isolation:** Running `ocd` only mounts `data/opencode/`; running `ocd -a claude` only mounts `data/claude/`; running `ocd -a omp` only mounts `data/omp/` and `cache/omp-natives/`. None of the agents can read another agent's credentials or chat history, and each repository gets isolated dependency caches under `cache/projects/<repo-name>-<hash>/`.
-* **`--sandbox` Mode:** Runs `ocd` without mounting `data/opencode/`, `data/claude/`, `data/omp/`, or `cache/`. The container auto-deletes on exit (`--rm`) and leaves zero trace in `data/` or `cache/`—ideal for auditing untrusted repositories.
+* **Strict Agent & Project Isolation:** Running `ocd` only mounts `data/opencode/`; running `ocd -a claude` only mounts `data/claude/`; running `ocd -a omp` only mounts `data/omp/`, the `ocd-omp-plugins-cache` Docker volume (`/home/agent/.omp/plugins/cache`, keeping staged git pack files on Linux-native ext4 so macOS `fakeowner` bind mounts don't trigger `chmod EACCES`), and `cache/omp-natives/`. None of the agents can read another agent's credentials or chat history, and each repository gets isolated dependency caches under `cache/projects/<repo-name>-<hash>/`.
+* **`--sandbox` Mode:** Runs `ocd` without mounting `data/opencode/`, `data/claude/`, `data/omp/`, `ocd-omp-plugins-cache`, or `cache/`. The container auto-deletes on exit (`--rm`) and leaves zero trace in `data/`, Docker volumes, or `cache/`—ideal for auditing untrusted repositories.
 
 ---
 
@@ -380,8 +382,9 @@ Because durable state lives under `data/` and regenerable caches live separately
 
 1. Clone `https://github.com/EngCamp/ocd.git` to `~/ocd` on the new machine.
 2. Copy `~/ocd/data/` over from your backup.
-   * **No cache exclusions needed:** `data/` holds only `secrets/`, `opencode/`, `claude/`, `omp/`, and `bifrost/`—package caches and OMP native binaries live under `cache/` and regenerate automatically.
+   * **No cache exclusions needed:** `data/` holds only `secrets/`, `opencode/`, `claude/`, `omp/`, and `bifrost/`—package caches, OMP native binaries (`cache/`), and OMP plugin/marketplace caches (`ocd-omp-plugins-cache` Docker volume) live separately.
    * *(Note: Per-project history folders under `data/opencode/projects/<name>-<hash>/` hash the full repository path, so keeping the same repo path on the new machine preserves session history links).*
+   * *(Note: If you use OMP marketplace plugins, `data/omp/marketplaces.json`, `installed_plugins.json`, and `omp-plugins.lock.json` are preserved in `data/`, while the cached clones/files in the `ocd-omp-plugins-cache` Docker volume are not in `data/`—on a new machine, run `ocd -a omp -- omp plugin marketplace update` and `ocd -a omp -- omp plugin install <name>@<marketplace> --force` to repopulate the cache, or restore the volume directly).*
 3. Re-add your shell alias (`chmod +x ~/ocd/ocd`), run `ocd gateway start` (if using Option A), and launch `ocd`.
 
 ---
@@ -427,7 +430,7 @@ Every run starts with `docker run --rm`, so **the container is automatically del
 <details>
 <summary><strong>5. How do I distinguish agent data, gateway data, and caches in <code>data/</code> and <code>cache/</code>?</strong></summary>
 
-Persistent state lives in `data/` (`data/secrets/` for env files and `.pem` key, `data/opencode/` for OpenCode configs/sessions, `data/claude/` for Claude auth/settings/sessions, `data/omp/` for OMP configs/auth/sessions, and `data/bifrost/` for Bifrost DB/logs/budgets), while regenerable caches live separately in `cache/` (`cache/npm/`, `cache/omp-natives/`, and `cache/projects/<repo-name>-<hash>/` for `pip`/`uv`/`go`).
+Persistent state lives in `data/` (`data/secrets/` for env files and `.pem` key, `data/opencode/` for OpenCode configs/sessions, `data/claude/` for Claude auth/settings/sessions, `data/omp/` for OMP configs/auth/sessions/plugin registries, and `data/bifrost/` for Bifrost DB/logs/budgets), while regenerable caches live separately in `cache/` (`cache/npm/`, `cache/omp-natives/`, and `cache/projects/<repo-name>-<hash>/` for `pip`/`uv`/`go`) and the `ocd-omp-plugins-cache` Docker volume (`/home/agent/.omp/plugins/cache`, clearable anytime with `docker volume rm ocd-omp-plugins-cache`).
 </details>
 
 <details>

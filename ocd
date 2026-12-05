@@ -541,9 +541,10 @@ if [ "$SANDBOX_MODE" = false ]; then
         mounts+=(-v "$DATA_ROOT/claude":/home/agent/.claude)
         env_args+=(-e CLAUDE_CONFIG_DIR=/home/agent/.claude)
     elif [ "$AGENT" = "omp" ]; then
-        mkdir -p "$DATA_ROOT/omp/agent" "$CACHE_ROOT/omp-natives"
+        mkdir -p "$DATA_ROOT/omp/agent" "$DATA_ROOT/omp/plugins/cache" "$CACHE_ROOT/omp-natives"
         mounts+=(
             -v "$DATA_ROOT/omp":/home/agent/.omp
+            -v "${OMP_PLUGINS_CACHE_VOLUME:-ocd-omp-plugins-cache}":/home/agent/.omp/plugins/cache
             -v "$CACHE_ROOT/omp-natives":/home/agent/.omp-natives
         )
         env_args+=(-e PI_NATIVES_DIR=/home/agent/.omp-natives)
