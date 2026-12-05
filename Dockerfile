@@ -49,7 +49,7 @@ RUN userdel -r node 2>/dev/null || true && \
         EXISTING_USER=$(getent passwd ${USER_UID} | cut -d: -f1) && \
         usermod -l agent -d /home/agent -m "$EXISTING_USER" 2>/dev/null || true; \
     fi && \
-    mkdir -p /home/agent/.config /home/agent/.claude /home/agent/.omp/agent /home/agent/.omp-natives /home/agent/.local/state /home/agent/.local/share /home/agent/.cache /home/agent/go /workspace && \
+    mkdir -p /home/agent/.config /home/agent/.claude /home/agent/.omp/agent /home/agent/.omp/plugins/cache /home/agent/.omp-natives /home/agent/.local/state /home/agent/.local/share /home/agent/.cache /home/agent/go /workspace && \
     chown -R ${USER_UID}:${USER_GID} /home/agent /workspace
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
