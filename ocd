@@ -486,13 +486,29 @@ env_args=(
 
 # Container environment file (--env-file)
 # Passes all agent LLM keys and MCP credentials directly to Docker
+_warned_quoted_env=false
+_check_quoted_env_file() {
+    local env_file="$1"
+    if grep -qE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=["'\'']' "$env_file" 2>/dev/null; then
+        echo "⚠️  WARNING: '$env_file' contains quoted values (e.g. KEY=\"value\")." >&2
+        echo "   Docker --env-file passes quotes literally; use unquoted KEY=value lines." >&2
+        _warned_quoted_env=true
+    fi
+}
+
 if [ -f "$CONTAINER_ENV_FILE" ]; then
+    _check_quoted_env_file "$CONTAINER_ENV_FILE"
     env_args+=(--env-file "$CONTAINER_ENV_FILE")
 fi
 
 # Optional project-specific container env override
 if [[ "$ws_check" != "$sc_check"* ]] && [ -f "$WORKSPACE_DIR/container.env" ]; then
+    _check_quoted_env_file "$WORKSPACE_DIR/container.env"
     env_args+=(--env-file "$WORKSPACE_DIR/container.env")
+fi
+
+if [ "$_warned_quoted_env" = true ]; then
+    sleep 1
 fi
 
 # Fallback: Forward host environment variables if set in current shell
