@@ -1,0 +1,24 @@
+# Optional OMP global settings (copy to data/omp/agent/config.yml)
+# Mounted at /home/agent/.omp/agent/config.yml
+
+# Keep container binary immutable; update via `ocd --rebuild` instead
+update:
+  auto: false
+startup:
+  checkUpdate: false
+
+tools:
+  approvalMode: yolo
+
+bash:
+  patterns:
+    - match: "git status*"
+      approval: allow
+    - match: "git diff*"
+      approval: allow
+    - match: "git push --force*"
+      approval: deny
+    - match: "git push*"
+      approval: prompt
+    - match: "rm -rf *"
+      approval: deny

@@ -26,6 +26,13 @@ data/claude/*
 !data/claude/settings.json.example
 !data/claude/.claude.json.example
 
+!data/omp/
+data/omp/*
+!data/omp/agent/
+data/omp/agent/*
+!data/omp/agent/config.yml.example
+!data/omp/agent/mcp.json.example
+
 .data/
 bifrost/data/
 

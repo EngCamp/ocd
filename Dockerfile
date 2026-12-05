@@ -29,7 +29,8 @@ COPY --from=golang:bookworm /usr/local/go /usr/local/go
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 
 # Install coding agent CLIs symmetrically
-RUN npm install -g opencode-ai @anthropic-ai/claude-code && npm cache clean --force
+RUN npm install -g opencode-ai @anthropic-ai/claude-code && npm cache clean --force && \
+    curl -fsSL https://omp.sh/install | PI_INSTALL_DIR=/usr/local/bin sh
 
 ARG USER_UID=1000
 ARG USER_GID=1000
@@ -45,7 +46,7 @@ RUN userdel -r node 2>/dev/null || true && \
         EXISTING_USER=$(getent passwd ${USER_UID} | cut -d: -f1) && \
         usermod -l agent -d /home/agent -m "$EXISTING_USER" 2>/dev/null || true; \
     fi && \
-    mkdir -p /home/agent/.config /home/agent/.claude /home/agent/.local/state /home/agent/.local/share /home/agent/.cache /home/agent/go /workspace && \
+    mkdir -p /home/agent/.config /home/agent/.claude /home/agent/.omp/agent /home/agent/.local/state /home/agent/.local/share /home/agent/.cache /home/agent/go /workspace && \
     chown -R ${USER_UID}:${USER_GID} /home/agent /workspace
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

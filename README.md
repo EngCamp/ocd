@@ -14,8 +14,9 @@ Run AI coding agents securely without exposing your entire filesystem and secret
 | :--- | :--- | :--- |
 | **OpenCode (`opencode`)** | Default | `ocd` |
 | **Claude Code (`claude`)** | Supported | `ocd -a claude` *(or set up `ccd` symlink)* |
+| **Oh My Pi (`omp`)** | Supported | `ocd -a omp` *(or set up `ompd` symlink)* |
 
-*(Set `DEFAULT_AGENT="claude"` in `data/secrets/host.env`—or export `DEFAULT_AGENT` in your shell—to change what `ocd` launches by default.)*
+*(Set `DEFAULT_AGENT="claude"` or `DEFAULT_AGENT="omp"` in `data/secrets/host.env`—or export `DEFAULT_AGENT` in your shell—to change what `ocd` launches by default.)*
 
 Works on **macOS** and **Linux**.
 
@@ -57,13 +58,15 @@ chmod +x ~/ocd/ocd
 
 # macOS (zsh):
 echo 'alias ocd="$HOME/ocd/ocd"' >> ~/.zshrc && source ~/.zshrc
-# Optional: shortcut for Claude Code:
+# Optional shortcuts for Claude Code and OMP:
 # echo 'alias ccd="$HOME/ocd/ocd -a claude"' >> ~/.zshrc && source ~/.zshrc
+# echo 'alias ompd="$HOME/ocd/ocd -a omp"' >> ~/.zshrc && source ~/.zshrc
 
 # Linux (bash):
 echo 'alias ocd="$HOME/ocd/ocd"' >> ~/.bashrc && source ~/.bashrc
-# Optional: shortcut for Claude Code:
+# Optional shortcuts for Claude Code and OMP:
 # echo 'alias ccd="$HOME/ocd/ocd -a claude"' >> ~/.bashrc && source ~/.bashrc
+# echo 'alias ompd="$HOME/ocd/ocd -a omp"' >> ~/.bashrc && source ~/.bashrc
 ```
 *(Alternatively, symlink `ocd` into `~/.local/bin` or `/usr/local/bin`)*
 
@@ -100,7 +103,7 @@ All secrets are kept under `data/secrets/` on the host and are never mounted int
    GH_INSTALLATION_ID="87654321"
    GH_APP_SLUG="your-org-ocd-bot"
    GH_APP_KEY_PATH="./data/secrets/github-app.pem"
-   DEFAULT_AGENT="opencode"   # Optional: opencode (default) or claude
+   DEFAULT_AGENT="opencode"   # Optional: opencode (default), claude, or omp
    OCD_IMAGE="ocd:latest"
    BIFROST_PORT="8321"
    ```
@@ -119,33 +122,37 @@ All secrets are kept under `data/secrets/` on the host and are never mounted int
         ocd gateway start
         ocd gateway ui
         ```
-     3. Paste that Virtual Key into `data/secrets/container.env` (see [container.env.example](data/secrets/container.env.example#L16-L23)):
+     3. Paste that Virtual Key into `data/secrets/container.env` (see [container.env.example](data/secrets/container.env.example#L16-L24)):
         ```dotenv
         BIFROST_API_KEY="sk-bf-your-virtual-key"
         # BIFROST_MCP_API_KEY="sk-bf-your-mcp-virtual-key"  # Optional: separate key for /mcp (defaults to BIFROST_API_KEY)
+        BIFROST_BASE_URL="http://host.docker.internal:8321/v1"
         OPENAI_API_BASE="http://host.docker.internal:8321/v1"
         ANTHROPIC_BASE_URL="http://host.docker.internal:8321/anthropic"
         ```
-     4. Point OpenCode ([opencode.json.example](data/opencode/global/config/opencode.json.example)) or Claude Code ([.claude.json.example](data/claude/.claude.json.example)) to Bifrost — see **[Bifrost Zero-Secret Gateway (LLMs & MCPs)](#bifrost-zero-secret-gateway-llms--mcps)** for the full walkthrough.
+     4. Point OpenCode ([opencode.json.example](data/opencode/global/config/opencode.json.example)), Claude Code ([.claude.json.example](data/claude/.claude.json.example)), or OMP ([mcp.json.example](data/omp/agent/mcp.json.example)) to Bifrost — see **[Bifrost Zero-Secret Gateway (LLMs & MCPs)](#bifrost-zero-secret-gateway-llms--mcps)** for the full walkthrough.
 
-     *(Tip: Pass `ocd --direct` anytime to temporarily bypass Option A proxy URLs—for example, when logging into Claude Code via a Claude Pro/Max subscription).*
+     *(Tip: Pass `ocd --direct` anytime to temporarily bypass Option A proxy URLs—for example, when logging into Claude Code or OMP via subscription OAuth).*
 
    * **Option B — Native Direct Credentials or Subscription Login:**
      * **Direct API Keys:** Uncomment `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, etc. in `data/secrets/container.env` *(passed via `--env-file`; note the agent can inspect container env vars)*.
      * **Claude Pro/Max OAuth Login:** Run `ocd --direct -a claude` (or `ccd --direct`). Claude prints a headless sign-in URL; open it in your browser and paste the auth code back into the terminal. Your session saves to `data/claude/`.
+     * **OMP Subscription / OAuth Login:** Run `ocd --direct -a omp` (or `ompd --direct`) and run `/login <provider>` (or `ocd --direct -a omp -- login <provider>`), then paste the redirect URL/code from your browser. Credentials save to `data/omp/agent/agent.db`.
 
 ### 4. Launch Your Agent
 ```bash
 # If using Bifrost Gateway (Option A), make sure the sidecar is running:
 ocd gateway start
 
-# Launch OpenCode (default) or Claude Code:
+# Launch OpenCode (default), Claude Code, or OMP:
 ocd
 ocd -a claude
+ocd -a omp
 
 # Or launch in a specific repository:
 ocd ~/projects/my-repo
 ocd -a claude ~/projects/my-repo
+ocd -a omp ~/projects/my-repo
 ```
 *On first run, `ocd` builds and caches the `ocd:latest` Docker image. Every run creates a fresh container (`docker run --rm`) that is **auto-deleted on exit**, while your cached image and `data/` remain intact.*
 
@@ -157,9 +164,10 @@ ocd -a claude ~/projects/my-repo
 | :--- | :--- |
 | `ocd` | Launch default agent (`opencode`, or `DEFAULT_AGENT` if set) in current directory |
 | `ocd -a claude` *(or `ccd`)* | Launch Claude Code in current directory (isolated to `data/claude/`) |
+| `ocd -a omp` *(or `ompd`)* | Launch Oh My Pi (OMP) in current directory (isolated to `data/omp/`) |
 | `ocd ~/projects/my-app` | Launch default agent in a specific project directory |
-| `ocd --sandbox .` | Disposable sandbox session: auto-deletes container on exit (like all runs) **and** skips `data/opencode/`, `data/claude/` & `data/shared-cache/` mounts so nothing persists to `data/`. *(Does not delete the cached Docker image).* |
-| `ocd --direct` | Bypass Bifrost gateway proxy URLs and virtual keys for this session (use direct API keys or Claude OAuth) |
+| `ocd --sandbox .` | Disposable sandbox session: auto-deletes container on exit (like all runs) **and** skips `data/opencode/`, `data/claude/`, `data/omp/` & `data/shared-cache/` mounts so nothing persists to `data/`. *(Does not delete the cached Docker image).* |
+| `ocd --direct` | Bypass Bifrost gateway proxy URLs and virtual keys for this session (use direct API keys or Claude/OMP OAuth) |
 | `ocd --allow-self` | Explicitly allow running inside or overlapping the `ocd` runner repo itself (blocked by default) |
 | `ocd --rebuild` | Pull latest base image and rebuild `ocd:latest` (how you update CLI tools & add packages) |
 | `ocd -- <command>` | Run another CLI/command in the current directory (e.g. `ocd -- bash`, `ocd -- git status`, `ocd -- gh pr list`) |
@@ -171,7 +179,7 @@ ocd -a claude ~/projects/my-repo
 
 Because the container runs with pre-authenticated `git` and `gh`, you can use it as an isolated toolbox for any pre-installed CLI:
 
-* **AI Coding Agents:** `opencode` (default), `claude` (`-a claude` / `ccd`)
+* **AI Coding Agents:** `opencode` (default), `claude` (`-a claude` / `ccd`), `omp` (`-a omp` / `ompd`)
 * **Git & GitHub:** `git`, `gh`, `ssh`
 * **Languages & Package Managers:** `node`, `npm`, `npx`, `python3`, `pip`, `uv`, `uvx`, `go`
 * **Build & Shell Utilities:** `bash`, `sh`, `rg` (`ripgrep`), `curl`, `jq`, `openssl`, `gcc`/`g++`/`make`
@@ -209,8 +217,8 @@ Powered by [Bifrost OSS](https://github.com/maximhq/bifrost), the gateway runs a
 3. Add upstream LLM provider keys either via `data/secrets/bifrost.env` or directly in the Bifrost Web UI.
 4. In the Bifrost UI, create a **Virtual Key** (e.g. `sk-bf-...`) with your desired budget/rate limits.
 
-### 2. Route OpenCode & Claude Code LLMs Through Bifrost
-* Store your Virtual Key once in `data/secrets/container.env` (`BIFROST_API_KEY="sk-bf-..."`) alongside `OPENAI_API_BASE` and `ANTHROPIC_BASE_URL` (the entrypoint automatically forwards `BIFROST_API_KEY` into `OPENAI_API_KEY` / `ANTHROPIC_AUTH_TOKEN` when those base URLs are set, unless `--direct` is active).
+### 2. Route OpenCode, Claude Code & OMP LLMs Through Bifrost
+* Store your Virtual Key once in `data/secrets/container.env` (`BIFROST_API_KEY="sk-bf-..."`) alongside `BIFROST_BASE_URL`, `OPENAI_API_BASE`, and `ANTHROPIC_BASE_URL` (the entrypoint automatically sets `BIFROST_BASE_URL` if unset and forwards `BIFROST_API_KEY` into `OPENAI_API_KEY` / `ANTHROPIC_AUTH_TOKEN` for OpenCode/Claude when those base URLs are set, unless `--direct` is active).
 * **OpenCode:** To expose custom or multi-provider models from Bifrost in OpenCode's `/models` picker, copy [data/opencode/global/config/opencode.json.example](data/opencode/global/config/opencode.json.example) to `data/opencode/global/config/opencode.json`:
   ```json
   {
@@ -232,6 +240,7 @@ Powered by [Bifrost OSS](https://github.com/maximhq/bifrost), the gateway runs a
   }
   ```
 * **Claude Code:** Run `ocd -a claude` — traffic routes through `ANTHROPIC_BASE_URL` using `BIFROST_API_KEY` (via `ANTHROPIC_AUTH_TOKEN`) without storing any Anthropic master keys in Docker.
+* **OMP:** Run `ocd -a omp` — OMP's built-in `bifrost` provider automatically discovers available `<provider>/<model>` models from `BIFROST_BASE_URL` (`http://host.docker.internal:8321/v1/models`) using `BIFROST_API_KEY`, with no `models.yml` needed.
 
 ### 3. Route MCP Servers Through Bifrost
 Instead of giving the container `BRAVE_API_KEY`, `DATABASE_URL`, or running `npx`/`uvx` MCP servers inside the agent sandbox, let Bifrost host the MCP servers and expose them over HTTP:
@@ -252,6 +261,7 @@ Instead of giving the container `BRAVE_API_KEY`, `DATABASE_URL`, or running `npx
      }
      ```
    * **Claude Code** (copy [data/claude/.claude.json.example](data/claude/.claude.json.example) to `data/claude/.claude.json`, or run `claude mcp add --scope user --transport http bifrost http://host.docker.internal:8321/mcp --header "Authorization: Bearer $BIFROST_MCP_API_KEY"` inside `ocd -a claude`).
+   * **OMP** (copy [data/omp/agent/mcp.json.example](data/omp/agent/mcp.json.example) to `data/omp/agent/mcp.json`, which mounts to `/home/agent/.omp/agent/mcp.json` and connects to `http://host.docker.internal:${BIFROST_PORT}/mcp` with `${BIFROST_MCP_API_KEY}`).
 
 ### 4. Gateway Management Commands
 ```bash
@@ -267,26 +277,27 @@ ocd gateway ui       # Open http://localhost:8321 in your browser
 
 ## Configuring Agents (Configs, MCPs, Skills & Commands)
 
-Each agent stores its own isolated configuration under `data/`. Starter `.example` templates sit directly inside their target folders (`data/secrets/`, `data/opencode/global/config/`, `data/claude/`). None of the `data/` folders need to be pre-populated—`ocd` creates them automatically on first launch.
+Each agent stores its own isolated configuration under `data/`. Starter `.example` templates sit directly inside their target folders (`data/secrets/`, `data/opencode/global/config/`, `data/claude/`, `data/omp/agent/`). None of the `data/` folders need to be pre-populated—`ocd` creates them automatically on first launch.
 
 ### 1. Editing Configs Directly
 * **OpenCode global config:** Copy [opencode.json.example](data/opencode/global/config/opencode.json.example) &rarr; `data/opencode/global/config/opencode.json` (mounted to `/home/agent/.config/opencode/opencode.json`).
 * **Claude Code global config:** Copy [settings.json.example](data/claude/settings.json.example) &rarr; `data/claude/settings.json` and [.claude.json.example](data/claude/.claude.json.example) &rarr; `data/claude/.claude.json` (mounted via `CLAUDE_CONFIG_DIR=/home/agent/.claude`).
-* **Per-repo overrides:** `<repo>/opencode.json` (OpenCode), `<repo>/.mcp.json` / `<repo>/.claude/settings.json` (Claude Code), and `<repo>/container.env` (env overrides).
+* **OMP global config:** Copy [config.yml.example](data/omp/agent/config.yml.example) &rarr; `data/omp/agent/config.yml` and [mcp.json.example](data/omp/agent/mcp.json.example) &rarr; `data/omp/agent/mcp.json` (mounted at `/home/agent/.omp/agent/`). Optional custom providers/overrides go in `data/omp/agent/models.yml`.
+* **Per-repo overrides:** `<repo>/opencode.json` (OpenCode), `<repo>/.mcp.json` / `<repo>/.claude/settings.json` (Claude Code), `<repo>/.omp/config.yml` / `<repo>/.omp/mcp.json` (OMP), and `<repo>/container.env` (env overrides).
 
 ### 2. Native MCP Servers (Without Bifrost)
-If you want OpenCode or Claude Code to spawn local stdio MCP tools inside the container instead of via Bifrost, define them directly in `opencode.json` or `.claude.json` (tool secrets go in `data/secrets/container.env`). Package downloads for `npx` MCP servers are cached in `data/shared-cache/npm` across runs.
+If you want OpenCode, Claude Code, or OMP to spawn local stdio MCP tools inside the container instead of via Bifrost, define them directly in `opencode.json`, `.claude.json`, or `mcp.json` (tool secrets go in `data/secrets/container.env`). Package downloads for `npx` MCP servers are cached in `data/shared-cache/npm` across runs.
 
 ### 3. Skills, Slash Commands & Instructions (`SKILL.md`, `commands/*.md`)
-Both OpenCode and Claude Code load markdown skills and slash commands identically—just place them in the matching agent folder:
+OpenCode, Claude Code, and OMP all load markdown skills and slash commands—just place them in the matching agent folder:
 
-| Type | OpenCode Path | Claude Code Path |
-| :--- | :--- | :--- |
-| **Global Skills** | `data/opencode/global/config/skills/<name>/SKILL.md` | `data/claude/skills/<name>/SKILL.md` |
-| **Project Skills** | `<repo>/.opencode/skills/<name>/SKILL.md` | `<repo>/.claude/skills/<name>/SKILL.md` |
-| **Global Commands** | `data/opencode/global/config/commands/<name>.md` | `data/claude/commands/<name>.md` |
-| **Project Commands** | `<repo>/.opencode/commands/<name>.md` | `<repo>/.claude/commands/<name>.md` |
-| **Global Instructions** | `data/opencode/global/config/AGENTS.md` | `data/claude/CLAUDE.md` |
+| Type | OpenCode Path | Claude Code Path | OMP Path |
+| :--- | :--- | :--- | :--- |
+| **Global Skills** | `data/opencode/global/config/skills/<name>/SKILL.md` | `data/claude/skills/<name>/SKILL.md` | `data/omp/agent/skills/<name>/SKILL.md` |
+| **Project Skills** | `<repo>/.opencode/skills/<name>/SKILL.md` | `<repo>/.claude/skills/<name>/SKILL.md` | `<repo>/.omp/skills/<name>/SKILL.md` |
+| **Global Commands** | `data/opencode/global/config/commands/<name>.md` | `data/claude/commands/<name>.md` | `data/omp/agent/commands/<name>.md` |
+| **Project Commands** | `<repo>/.opencode/commands/<name>.md` | `<repo>/.claude/commands/<name>.md` | `<repo>/.omp/commands/<name>.md` |
+| **Global Instructions** | `data/opencode/global/config/AGENTS.md` | `data/claude/CLAUDE.md` | `data/omp/agent/AGENTS.md` *(and `RULES.md`)* |
 
 * **Example Skill (`skills/git-workflow/SKILL.md`):**
   ```markdown
@@ -308,12 +319,12 @@ Both OpenCode and Claude Code load markdown skills and slash commands identicall
 
 ## Updating CLIs & Adding System Packages
 
-* **Why versions don't auto-update on launch:** After first build, `ocd` reuses the local `ocd:latest` image for ~0.4s startups, and `DISABLE_AUTOUPDATER=1` is set inside [Dockerfile](Dockerfile) so CLIs running as non-root `agent` don't attempt failing global updates.
-* **How to update OpenCode, Claude Code & container tools:**
+* **Why versions don't auto-update on launch:** After first build, `ocd` reuses the local `ocd:latest` image for ~0.4s startups, `DISABLE_AUTOUPDATER=1` is set inside [Dockerfile](Dockerfile) so CLIs running as non-root `agent` don't attempt failing global updates, and OMP keeps `update.auto` disabled by default.
+* **How to update OpenCode, Claude Code, OMP & container tools:**
   ```bash
   ocd --rebuild
   ```
-  This runs `docker build --pull --no-cache` against the `node:24-bookworm-slim` Debian base image, installing the latest `opencode-ai`, `@anthropic-ai/claude-code`, `gh`, `uv`, `go`, and system packages cleanly.
+  This runs `docker build --pull --no-cache` against the `node:24-bookworm-slim` Debian base image, installing the latest `opencode-ai`, `@anthropic-ai/claude-code`, `omp`, `gh`, `uv`, `go`, and system packages cleanly.
 * **How to add OS packages:** The container intentionally omits `sudo`. Add Debian packages (`ffmpeg`, `postgresql-client`, etc.) to `apt-get install` in [Dockerfile](Dockerfile) and run `ocd --rebuild`.
 
 ---
@@ -341,6 +352,8 @@ All secrets, configs, session histories, gateway state, and caches live inside `
 │   ├── .claude.json                <-- Theme, onboarding, user MCPs (+ .claude.json.example)
 │   ├── settings.json               <-- Claude permissions & settings (+ settings.json.example)
 │   └── projects/                   <-- Per-repo Claude session transcripts
+├── omp/                            <-- Mounted ONLY when running OMP (/home/agent/.omp)
+│   └── agent/                      <-- config.yml, mcp.json (+ .example templates), models.yml, agent.db, sessions/
 ├── bifrost/                        <-- Persistent Bifrost Gateway state (virtual keys, budgets, logs)
 └── shared-cache/                   <-- Regenerable tool caches (safe to skip in backups)
     ├── npm/                        <-- Global npm cache for npx tools
@@ -350,8 +363,8 @@ All secrets, configs, session histories, gateway state, and caches live inside `
             └── go/                 <-- Isolated Go module caches and binaries
 ```
 
-* **Strict Agent & Project Isolation:** Running `ocd` only mounts `data/opencode/`; running `ocd -a claude` only mounts `data/claude/`. Neither agent can read the other's credentials or chat history, and each repository gets isolated dependency caches under `shared-cache/projects/<repo-name>-<hash>/`.
-* **`--sandbox` Mode:** Runs `ocd` without mounting `data/opencode/`, `data/claude/`, or `data/shared-cache/`. The container auto-deletes on exit (`--rm`) and leaves zero trace in `data/`—ideal for auditing untrusted repositories.
+* **Strict Agent & Project Isolation:** Running `ocd` only mounts `data/opencode/`; running `ocd -a claude` only mounts `data/claude/`; running `ocd -a omp` only mounts `data/omp/`. None of the agents can read another agent's credentials or chat history, and each repository gets isolated dependency caches under `shared-cache/projects/<repo-name>-<hash>/`.
+* **`--sandbox` Mode:** Runs `ocd` without mounting `data/opencode/`, `data/claude/`, `data/omp/`, or `data/shared-cache/`. The container auto-deletes on exit (`--rm`) and leaves zero trace in `data/`—ideal for auditing untrusted repositories.
 
 ---
 
@@ -361,7 +374,7 @@ Because everything lives under one folder, backing up or moving to a new machine
 
 1. Clone `https://github.com/EngCamp/ocd.git` to `~/ocd` on the new machine.
 2. Copy `~/ocd/data/` over from your backup.
-   * **Minimal backup:** Copy `data/secrets/`, `data/opencode/`, `data/claude/`, and `data/bifrost/` — you can skip `data/shared-cache/` since package caches regenerate automatically.
+   * **Minimal backup:** Copy `data/secrets/`, `data/opencode/`, `data/claude/`, `data/omp/`, and `data/bifrost/` — you can skip `data/shared-cache/` since package caches regenerate automatically.
    * *(Note: Per-project history folders under `data/opencode/projects/<name>-<hash>/` hash the full repository path, so keeping the same repo path on the new machine preserves session history links).*
 3. Re-add your shell alias (`chmod +x ~/ocd/ocd`), run `ocd gateway start` (if using Option A), and launch `ocd`.
 
@@ -383,13 +396,13 @@ Because everything lives under one folder, backing up or moving to a new machine
 <details>
 <summary><strong>1. Are containers or the Docker image deleted when I exit?</strong></summary>
 
-Every run starts with `docker run --rm`, so **the container is automatically deleted on exit**, while the built **`ocd:latest` image stays cached** locally for ~0.4s startups. Passing `--sandbox` additionally skips mounting `data/opencode/`, `data/claude/`, and `data/shared-cache/` so nothing persists to `data/`. Neither mode deletes the Docker image.
+Every run starts with `docker run --rm`, so **the container is automatically deleted on exit**, while the built **`ocd:latest` image stays cached** locally for ~0.4s startups. Passing `--sandbox` additionally skips mounting `data/opencode/`, `data/claude/`, `data/omp/`, and `data/shared-cache/` so nothing persists to `data/`. Neither mode deletes the Docker image.
 </details>
 
 <details>
-<summary><strong>2. Do OpenCode and Claude Code auto-update on launch? How do I update them?</strong></summary>
+<summary><strong>2. Do OpenCode, Claude Code, and OMP auto-update on launch? How do I update them?</strong></summary>
 
-**No.** `ocd` reuses the cached image between runs and sets `DISABLE_AUTOUPDATER=1` so non-root CLIs never fail trying to overwrite root-owned global binaries. Run `ocd --rebuild` anytime to run `docker build --pull --no-cache` and pull the latest `node:24-bookworm-slim` base image, `opencode-ai`, `@anthropic-ai/claude-code`, `gh`, `uv`, and `go`.
+**No.** `ocd` reuses the cached image between runs, sets `DISABLE_AUTOUPDATER=1` so non-root CLIs never fail trying to overwrite root-owned global binaries, and OMP keeps `update.auto` off by default. Run `ocd --rebuild` anytime to run `docker build --pull --no-cache` and pull the latest `node:24-bookworm-slim` base image, `opencode-ai`, `@anthropic-ai/claude-code`, `omp`, `gh`, `uv`, and `go`.
 </details>
 
 <details>
@@ -408,20 +421,20 @@ Every run starts with `docker run --rm`, so **the container is automatically del
 <details>
 <summary><strong>5. How do I distinguish agent data, gateway data, and caches in <code>data/</code>?</strong></summary>
 
-Each component owns its own top-level folder: `data/secrets/` (env files and `.pem` key), `data/opencode/` (OpenCode configs/sessions), `data/claude/` (Claude auth/settings/sessions), `data/bifrost/` (Bifrost DB/logs/budgets), and `data/shared-cache/` (regenerable `npm`/`pip`/`uv`/`go` caches you can safely skip in backups).
+Each component owns its own top-level folder: `data/secrets/` (env files and `.pem` key), `data/opencode/` (OpenCode configs/sessions), `data/claude/` (Claude auth/settings/sessions), `data/omp/` (OMP configs/auth/sessions), `data/bifrost/` (Bifrost DB/logs/budgets), and `data/shared-cache/` (regenerable `npm`/`pip`/`uv`/`go` caches you can safely skip in backups).
 </details>
 
 <details>
-<summary><strong>6. Can I log into Claude Code via a Pro/Max subscription (OAuth) inside Docker?</strong></summary>
+<summary><strong>6. Can I log into Claude Code or OMP via a subscription (OAuth) inside Docker?</strong></summary>
 
-**Yes.** Run `ocd --direct -a claude` (or `ccd --direct`) so `ANTHROPIC_BASE_URL` doesn't intercept Anthropic's OAuth endpoints. Claude detects there is no browser and prints a login URL — open it on your host browser, copy the auth code, and paste it back into the terminal. Credentials save to `data/claude/.credentials.json` across restarts.
+**Yes.** Run `ocd --direct -a claude` (or `ccd --direct`) for Claude Pro/Max, or `ocd --direct -a omp` (or `ompd --direct`) and `/login <provider>` (or `ocd --direct -a omp -- login <provider>`) for OMP so Bifrost gateway URLs don't intercept OAuth endpoints. Without a local browser, Claude prints an auth code prompt and OMP accepts a pasted redirect URL/code (`data/claude/.credentials.json` and `data/omp/agent/agent.db` persist across restarts).
 </details>
 
 <details>
-<summary><strong>7. Should I store Bifrost Virtual Keys in <code>container.env</code> or directly in <code>opencode.json</code> / <code>.claude.json</code>? Can LLMs and MCPs use separate keys?</strong></summary>
+<summary><strong>7. Should I store Bifrost Virtual Keys in <code>container.env</code> or directly in <code>opencode.json</code> / <code>.claude.json</code> / <code>mcp.json</code>? Can LLMs and MCPs use separate keys?</strong></summary>
 
-* **Recommended:** Keep `BIFROST_API_KEY` (and optionally a separate `BIFROST_MCP_API_KEY`) in `data/secrets/container.env` and reference `{env:BIFROST_API_KEY}` / `{env:BIFROST_MCP_API_KEY}` in JSON configs. That keeps key rotation in one place and lets `ocd --direct` bypass Bifrost cleanly.
-* **Hardcoding keys directly in JSON works too** (e.g. via `claude mcp add`), and both JSON files stay git-ignored under `data/`, though `--direct` cannot strip keys hardcoded inside JSON configs.
+* **Recommended:** Keep `BIFROST_API_KEY` (and optionally a separate `BIFROST_MCP_API_KEY`) in `data/secrets/container.env` and reference `{env:BIFROST_API_KEY}` / `{env:BIFROST_MCP_API_KEY}` (or `${BIFROST_MCP_API_KEY}` in `.claude.json` / `mcp.json`) in JSON configs. That keeps key rotation in one place and lets `ocd --direct` bypass Bifrost cleanly.
+* **Hardcoding keys directly in JSON works too** (e.g. via `claude mcp add`), and config files stay git-ignored under `data/`, though `--direct` cannot strip keys hardcoded inside JSON configs.
 </details>
 
 <details>
@@ -445,7 +458,7 @@ Bifrost's OpenAI custom provider **appends `/v1/models`** to your `Base URL`. In
 <details>
 <summary><strong>11. Do I need to restart or rebuild after editing configs?</strong></summary>
 
-* **`opencode.json`, `.claude.json`, `settings.json`, or `container.env`:** No `--rebuild` needed — just exit and re-run `ocd` so the new session reads the updated config/env.
+* **`opencode.json`, `.claude.json`, `settings.json`, `config.yml`, `mcp.json`, `models.yml`, or `container.env`:** No `--rebuild` needed — just exit and re-run `ocd` so the new session reads the updated config/env.
 * **Bifrost UI changes:** Take effect immediately (no restart needed).
 * **`data/secrets/bifrost.env` or `bifrost/config.json`:** Run `ocd gateway restart`.
 * **`Dockerfile`:** Run `ocd --rebuild`.
