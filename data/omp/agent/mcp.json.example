@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json",
+  "mcpServers": {
+    "bifrost": {
+      "type": "http",
+      "url": "http://host.docker.internal:${BIFROST_PORT}/mcp",
+      "headers": {
+        "Authorization": "Bearer ${BIFROST_MCP_API_KEY}"
+      }
+    }
+  }
+}

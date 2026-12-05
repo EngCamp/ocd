@@ -28,8 +28,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=golang:bookworm /usr/local/go /usr/local/go
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 
-# Install coding agent CLIs symmetrically
-RUN npm install -g opencode-ai @anthropic-ai/claude-code && npm cache clean --force
+# Install coding agent CLIs symmetrically (place omp under /opt/omp with manager.json so `omp update` points to `ocd --rebuild`)
+RUN npm install -g opencode-ai @anthropic-ai/claude-code && npm cache clean --force && \
+    mkdir -p /opt/omp/bin && \
+    curl -fsSL https://omp.sh/install | PI_INSTALL_DIR=/opt/omp/bin sh && \
+    printf '{"manager":"ocd","name":"ocd --rebuild"}\n' > /opt/omp/manager.json && \
+    ln -sf /opt/omp/bin/omp /usr/local/bin/omp
 
 ARG USER_UID=1000
 ARG USER_GID=1000
@@ -45,7 +49,7 @@ RUN userdel -r node 2>/dev/null || true && \
         EXISTING_USER=$(getent passwd ${USER_UID} | cut -d: -f1) && \
         usermod -l agent -d /home/agent -m "$EXISTING_USER" 2>/dev/null || true; \
     fi && \
-    mkdir -p /home/agent/.config /home/agent/.claude /home/agent/.local/state /home/agent/.local/share /home/agent/.cache /home/agent/go /workspace && \
+    mkdir -p /home/agent/.config /home/agent/.claude /home/agent/.omp/agent /home/agent/.omp-natives /home/agent/.local/state /home/agent/.local/share /home/agent/.cache /home/agent/go /workspace && \
     chown -R ${USER_UID}:${USER_GID} /home/agent /workspace
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
@@ -57,6 +61,7 @@ ENV HOME="/home/agent"
 ENV GOPATH="/home/agent/go"
 ENV PATH="/home/agent/go/bin:/usr/local/go/bin:${PATH}"
 ENV DISABLE_AUTOUPDATER=1
+ENV OMP_DAEMON_DIR="/tmp/omp-daemon"
 
 WORKDIR /workspace
 
