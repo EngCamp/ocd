@@ -122,13 +122,13 @@ All secrets are kept under `data/secrets/` on the host and are never mounted int
         ocd gateway start
         ocd gateway ui
         ```
-     3. Paste that Virtual Key into `data/secrets/container.env` (see [container.env.example](data/secrets/container.env.example#L16-L24)):
+     3. Paste that Virtual Key into `data/secrets/container.env` without quotes (see [container.env.example](data/secrets/container.env.example#L18-L26); Docker `--env-file` passes quotes literally, though `docker-entrypoint.sh` also strips matching outer quotes automatically):
         ```dotenv
-        BIFROST_API_KEY="sk-bf-your-virtual-key"
-        # BIFROST_MCP_API_KEY="sk-bf-your-mcp-virtual-key"  # Optional: separate key for /mcp (defaults to BIFROST_API_KEY)
-        BIFROST_BASE_URL="http://host.docker.internal:8321/v1"
-        OPENAI_API_BASE="http://host.docker.internal:8321/v1"
-        ANTHROPIC_BASE_URL="http://host.docker.internal:8321/anthropic"
+        BIFROST_API_KEY=sk-bf-your-virtual-key
+        # BIFROST_MCP_API_KEY=sk-bf-your-mcp-virtual-key  # Optional: separate key for /mcp (defaults to BIFROST_API_KEY)
+        BIFROST_BASE_URL=http://host.docker.internal:8321/v1
+        OPENAI_API_BASE=http://host.docker.internal:8321/v1
+        ANTHROPIC_BASE_URL=http://host.docker.internal:8321/anthropic
         ```
      4. Point OpenCode ([opencode.json.example](data/opencode/global/config/opencode.json.example)), Claude Code ([.claude.json.example](data/claude/.claude.json.example)), or OMP ([mcp.json.example](data/omp/agent/mcp.json.example)) to Bifrost — see **[Bifrost Zero-Secret Gateway (LLMs & MCPs)](#bifrost-zero-secret-gateway-llms--mcps)** for the full walkthrough.
 
@@ -219,7 +219,7 @@ Powered by [Bifrost OSS](https://github.com/maximhq/bifrost), the gateway runs a
 4. In the Bifrost UI, create a **Virtual Key** (e.g. `sk-bf-...`) with your desired budget/rate limits.
 
 ### 2. Route OpenCode, Claude Code & OMP LLMs Through Bifrost
-* Store your Virtual Key once in `data/secrets/container.env` (`BIFROST_API_KEY="sk-bf-..."`) alongside `BIFROST_BASE_URL`, `OPENAI_API_BASE`, and `ANTHROPIC_BASE_URL` (the entrypoint automatically sets `BIFROST_BASE_URL` if unset and forwards `BIFROST_API_KEY` into `OPENAI_API_KEY` / `ANTHROPIC_AUTH_TOKEN` for OpenCode/Claude when those base URLs are set, unless `--direct` is active).
+* Store your Virtual Key once in `data/secrets/container.env` (`BIFROST_API_KEY=sk-bf-...`) alongside `BIFROST_BASE_URL`, `OPENAI_API_BASE`, and `ANTHROPIC_BASE_URL` (use unquoted `KEY=value` lines for Docker `--env-file`; `docker-entrypoint.sh` also strips matching outer quotes, automatically sets `BIFROST_BASE_URL` if unset, and forwards `BIFROST_API_KEY` into `OPENAI_API_KEY` / `ANTHROPIC_AUTH_TOKEN` for OpenCode/Claude when those base URLs are set, unless `--direct` is active).
 * **OpenCode:** To expose custom or multi-provider models from Bifrost in OpenCode's `/models` picker, copy [data/opencode/global/config/opencode.json.example](data/opencode/global/config/opencode.json.example) to `data/opencode/global/config/opencode.json`:
   ```json
   {

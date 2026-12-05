@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 set -e
 
+# Docker --env-file preserves surrounding quotes literally; strip matching outer quotes
+while IFS= read -r _env_name; do
+    [[ "$_env_name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    _env_val="${!_env_name}"
+    if [ ${#_env_val} -ge 2 ]; then
+        case "$_env_val" in
+            \"*\") export "$_env_name=${_env_val:1:${#_env_val}-2}" 2>/dev/null || true ;;
+            \'*\') export "$_env_name=${_env_val:1:${#_env_val}-2}" 2>/dev/null || true ;;
+        esac
+    fi
+done < <(compgen -e)
+unset _env_name _env_val
+
 # In --direct mode, strip gateway proxy URLs and virtual keys; otherwise propagate BIFROST_API_KEY
 if [ "${OCD_DIRECT:-0}" = "1" ]; then
     unset OPENAI_API_BASE OPENAI_BASE_URL ANTHROPIC_BASE_URL BIFROST_API_KEY BIFROST_BASE_URL BIFROST_MCP_API_KEY
